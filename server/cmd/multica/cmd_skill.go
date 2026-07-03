@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -76,7 +77,13 @@ var skillPullCmd = &cobra.Command{
 	Long: "Download a skill (or --all) from the workspace registry into a local skills directory " +
 		"(default ~/.claude/skills). Each skill becomes <dir>/<name>/SKILL.md plus its bundled files " +
 		"(e.g. scripts, assets) at their stored paths — so agents get the executable skill, not just the doc. " +
-		"This is the self-update path for skills, mirroring `multica update` for the CLI binary.",
+		"This is the self-update path for skills, mirroring `multica update` for the CLI binary.\n\n" +
+		"Writes are atomic per skill (temp dir + swap): a crash can never leave a half-written skill, " +
+		"and the swap makes pull authoritative for the whole dir — local extras are dropped. " +
+		"Pulled SKILL.md frontmatter is spec-clean (name + description only; governance lives in the " +
+		"registry columns). Symlinked skill dirs (git-dev layout) are refused unless --force. " +
+		"--check compares without writing and exits non-zero on drift (cron/CI friendly; " +
+		"`multica doctor` runs the same probe as a soft check).",
 	RunE: runSkillPull,
 }
 
@@ -151,6 +158,8 @@ func init() {
 	// skill pull
 	skillPullCmd.Flags().Bool("all", false, "Pull every skill in the workspace")
 	skillPullCmd.Flags().String("dir", "", "Target skills directory (default ~/.claude/skills)")
+	skillPullCmd.Flags().Bool("check", false, "Compare local skill dirs against the registry without writing; non-zero exit on drift (stale/missing)")
+	skillPullCmd.Flags().Bool("force", false, "Replace a symlinked skill dir with a physical copy (default: refuse — symlinks are the git-dev layout)")
 	skillPullCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// skill lint
@@ -329,9 +338,12 @@ func runSkillGet(cmd *cobra.Command, args []string) error {
 }
 
 // buildSkillMd reconstructs a SKILL.md (YAML frontmatter + body) from a skill
-// record's name/description/last_reviewed_at + content. The registry stores the
-// body in `content`; the frontmatter is rebuilt so the pulled file is a valid,
-// discoverable skill.
+// record's name/description + content. The registry stores the body in
+// `content`; the frontmatter is rebuilt SPEC-CLEAN per the agentskills.io
+// standard: name + description only. Governance fields (owner_user_id /
+// last_reviewed_at) stay in the registry columns — manage them via
+// `skill update --owner` / `skill touch-reviewed`; writing them into pulled
+// files made every pull emit non-standard frontmatter.
 func buildSkillMd(skill map[string]any) string {
 	desc := strVal(skill, "description")
 	desc = strings.ReplaceAll(desc, "\\", "\\\\")
@@ -340,14 +352,6 @@ func buildSkillMd(skill map[string]any) string {
 	b.WriteString("---\n")
 	b.WriteString("name: " + strVal(skill, "name") + "\n")
 	b.WriteString("description: \"" + desc + "\"\n")
-	// owner:把 skill 记录的关系字段 owner_user_id 写进 frontmatter,
-	// 使 `skill pull` 后 `skill lint` 不再警告缺 owner(SOP ❌5)。
-	if v := strVal(skill, "owner_user_id"); v != "" {
-		b.WriteString("owner: " + v + "\n")
-	}
-	if v := strVal(skill, "last_reviewed_at"); v != "" {
-		b.WriteString("last_reviewed_at: " + v + "\n")
-	}
 	b.WriteString("---\n")
 	content := strVal(skill, "content")
 	if !strings.HasPrefix(content, "\n") {
@@ -358,6 +362,175 @@ func buildSkillMd(skill map[string]any) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// registryFiles extracts the skill's bundled files as a path→content map,
+// applying the same path-safety rules as pull (skill-relative, no traversal).
+func registryFiles(skill map[string]any) map[string]string {
+	out := map[string]string{}
+	raw, ok := skill["files"].([]any)
+	if !ok {
+		return out
+	}
+	for _, fa := range raw {
+		f, ok := fa.(map[string]any)
+		if !ok {
+			continue
+		}
+		p := strVal(f, "path")
+		if p == "" || p == "SKILL.md" || strings.Contains(p, "..") || strings.HasPrefix(p, "/") {
+			continue
+		}
+		out[p] = strVal(f, "content")
+	}
+	return out
+}
+
+// skillDirStatus compares an on-disk skill dir against the registry record.
+// Returns "missing" (dir or SKILL.md absent), "stale" (SKILL.md or any
+// registry-managed file differs/absent), or "in-sync". Extra local files that
+// the registry does not manage are ignored — dev machines add caches etc.
+func skillDirStatus(dir, name string, skill map[string]any) string {
+	skillDir := filepath.Join(dir, name)
+	got, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	if err != nil {
+		return "missing"
+	}
+	if string(got) != buildSkillMd(skill) {
+		return "stale"
+	}
+	for p, want := range registryFiles(skill) {
+		b, err := os.ReadFile(filepath.Join(skillDir, filepath.FromSlash(p)))
+		if err != nil || string(b) != want {
+			return "stale"
+		}
+	}
+	return "in-sync"
+}
+
+// skillsSyncCheck is a SOFT doctor check: compares ~/.claude/skills against
+// the registry (same comparison as `skill pull --check`). Never a hard gate —
+// offline or tokenless machines must still pass doctor; drift and
+// unreachability surface as WARN.
+func skillsSyncCheck(cfg cli.CLIConfig) doctorCheck {
+	c := doctorCheck{Name: "skills-sync", Hard: false}
+	if cfg.ServerURL == "" || cfg.Token == "" || cfg.WorkspaceID == "" {
+		c.OK = true
+		c.Detail = "skipped — config incomplete (run `multica setup`)"
+		return c
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		c.OK = true
+		c.Detail = "skipped — cannot resolve home dir"
+		return c
+	}
+	dir := filepath.Join(home, ".claude", "skills")
+	client := cli.NewAPIClient(cfg.ServerURL, cfg.WorkspaceID, cfg.Token)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var skills []map[string]any
+	if err := client.GetJSON(ctx, "/api/skills", &skills); err != nil {
+		c.OK = false
+		c.Detail = "registry unreachable: " + err.Error()
+		return c
+	}
+	stale, missing, symlinked := 0, 0, 0
+	for _, s := range skills {
+		name := strVal(s, "name")
+		if name == "" || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
+			continue
+		}
+		// Symlinked dirs are the git-dev layout: git is the source there,
+		// registry parity is not meaningful — skip instead of flagging.
+		if fi, lerr := os.Lstat(filepath.Join(dir, name)); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			symlinked++
+			continue
+		}
+		var full map[string]any
+		if err := client.GetJSON(ctx, "/api/skills/"+strVal(s, "id"), &full); err != nil {
+			c.OK = false
+			c.Detail = "registry unreachable mid-check: " + err.Error()
+			return c
+		}
+		switch skillDirStatus(dir, name, full) {
+		case "missing":
+			missing++
+		case "stale":
+			stale++
+		}
+	}
+	if stale+missing > 0 {
+		c.OK = false
+		c.Detail = fmt.Sprintf("%d stale / %d missing of %d registry skill(s) — run `multica skill pull --all`", stale, missing, len(skills))
+		return c
+	}
+	c.OK = true
+	c.Detail = fmt.Sprintf("%d registry skill(s) in sync", len(skills))
+	if symlinked > 0 {
+		c.Detail += fmt.Sprintf(" (%d symlinked dev dir(s) skipped)", symlinked)
+	}
+	return c
+}
+
+// writeSkillDirAtomic materialises a skill into dir/<name> via a temp dir +
+// swap, so a crash mid-pull can never leave a half-written skill visible.
+// A symlinked target (the git-dev layout: ~/.claude/skills/x -> repo) is
+// refused unless force — silently converting a dev symlink into a physical
+// copy shadows the git source (the "three truths" drift hazard).
+func writeSkillDirAtomic(dir, name string, skill map[string]any, force bool) (int, error) {
+	target := filepath.Join(dir, name)
+	if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if !force {
+			return 0, fmt.Errorf("%s is a symlink (git-dev layout); refusing to replace it with a physical copy — remove the symlink or pass --force", target)
+		}
+		if err := os.Remove(target); err != nil {
+			return 0, fmt.Errorf("remove symlink %s: %w", target, err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, fmt.Errorf("create %s: %w", dir, err)
+	}
+	tmp, err := os.MkdirTemp(dir, "."+name+".pull-")
+	if err != nil {
+		return 0, fmt.Errorf("create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmp) // no-op after successful rename
+
+	if err := os.WriteFile(filepath.Join(tmp, "SKILL.md"), []byte(buildSkillMd(skill)), 0o644); err != nil {
+		return 0, fmt.Errorf("write SKILL.md: %w", err)
+	}
+	nfiles := 0
+	for p, content := range registryFiles(skill) {
+		fp := filepath.Join(tmp, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
+			return 0, fmt.Errorf("create dir for %s: %w", p, err)
+		}
+		if err := os.WriteFile(fp, []byte(content), 0o644); err != nil {
+			return 0, fmt.Errorf("write %s: %w", p, err)
+		}
+		nfiles++
+	}
+
+	// Swap: current -> .pull-backup, temp -> current, drop backup. If the
+	// final rename fails the backup is restored, so the old copy survives.
+	backup := target + ".pull-backup"
+	_ = os.RemoveAll(backup)
+	hadOld := false
+	if _, err := os.Lstat(target); err == nil {
+		hadOld = true
+		if err := os.Rename(target, backup); err != nil {
+			return 0, fmt.Errorf("stage backup of %s: %w", target, err)
+		}
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		if hadOld {
+			_ = os.Rename(backup, target)
+		}
+		return 0, fmt.Errorf("activate %s: %w", target, err)
+	}
+	_ = os.RemoveAll(backup)
+	return nfiles, nil
 }
 
 func runSkillPull(cmd *cobra.Command, args []string) error {
@@ -414,7 +587,10 @@ func runSkillPull(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("provide a skill <name-or-id>, or --all")
 	}
 
+	checkOnly, _ := cmd.Flags().GetBool("check")
+	force, _ := cmd.Flags().GetBool("force")
 	pulled := make([]map[string]any, 0, len(ids))
+	drift := 0
 	for _, id := range ids {
 		var skill map[string]any
 		if err := client.GetJSON(ctx, "/api/skills/"+id, &skill); err != nil {
@@ -424,49 +600,48 @@ func runSkillPull(cmd *cobra.Command, args []string) error {
 		if name == "" || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") {
 			return fmt.Errorf("skill %s has an unsafe or empty name %q", id, name)
 		}
-		skillDir := filepath.Join(dir, name)
-		if err := os.MkdirAll(skillDir, 0o755); err != nil {
-			return fmt.Errorf("create %s: %w", skillDir, err)
-		}
-		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(buildSkillMd(skill)), 0o644); err != nil {
-			return fmt.Errorf("write SKILL.md: %w", err)
-		}
-		nfiles := 0
-		if raw, ok := skill["files"].([]any); ok {
-			for _, fa := range raw {
-				f, ok := fa.(map[string]any)
-				if !ok {
-					continue
-				}
-				p := strVal(f, "path")
-				// Path safety: stored paths are skill-relative; reject traversal/absolute.
-				if p == "" || p == "SKILL.md" || strings.Contains(p, "..") || strings.HasPrefix(p, "/") {
-					continue
-				}
-				fp := filepath.Join(skillDir, filepath.FromSlash(p))
-				if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
-					return fmt.Errorf("create dir for %s: %w", p, err)
-				}
-				if err := os.WriteFile(fp, []byte(strVal(f, "content")), 0o644); err != nil {
-					return fmt.Errorf("write %s: %w", p, err)
-				}
-				nfiles++
+		if checkOnly {
+			status := skillDirStatus(dir, name, skill)
+			if status != "in-sync" {
+				drift++
 			}
+			fmt.Fprintf(os.Stderr, "%-8s %s\n", status, name)
+			pulled = append(pulled, map[string]any{"name": name, "status": status})
+			continue
 		}
+		nfiles, err := writeSkillDirAtomic(dir, name, skill, force)
+		if err != nil {
+			return err
+		}
+		skillDir := filepath.Join(dir, name)
 		fmt.Fprintf(os.Stderr, "Pulled %s -> %s (SKILL.md + %d file(s))\n", name, skillDir, nfiles)
 		pulled = append(pulled, map[string]any{"name": name, "dir": skillDir, "files": nfiles})
 	}
 
-	if output, _ := cmd.Flags().GetString("output"); output == "table" {
-		return nil
+	if output, _ := cmd.Flags().GetString("output"); output != "table" {
+		if err := cli.PrintJSON(os.Stdout, pulled); err != nil {
+			return err
+		}
 	}
-	return cli.PrintJSON(os.Stdout, pulled)
+	if checkOnly && drift > 0 {
+		return fmt.Errorf("skill pull --check: %d of %d skill(s) stale/missing — run `multica skill pull --all`", drift, len(ids))
+	}
+	return nil
 }
 
-// estimateSkillTokens mirrors the MCP estimateTokens: floor(words * 1.3), where
-// words is the whitespace-split, non-empty token count of the SKILL.md body.
+// cjkRuneRe matches CJK/kana/hangul runes: whitespace-split word counts see a
+// 1500-char Chinese paragraph as ONE word, so the old floor(words*1.3)
+// estimate under-counted CJK bodies ~10x and the 2000-token hard limit never
+// fired for Chinese skills.
+var cjkRuneRe = regexp.MustCompile(`[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]`)
+
+// estimateSkillTokens is CJK-aware: each CJK rune ≈ 1 token, plus
+// floor(non-CJK words * 1.3) for the remaining whitespace-split words.
+// Mirrors the team-context CI lint formula so the two gates agree.
 func estimateSkillTokens(body string) int {
-	return len(strings.Fields(body)) * 13 / 10
+	cjk := len(cjkRuneRe.FindAllString(body, -1))
+	stripped := cjkRuneRe.ReplaceAllString(body, " ")
+	return cjk + len(strings.Fields(stripped))*13/10
 }
 
 // parseSkillFrontmatter splits a SKILL.md into its YAML frontmatter (as a flat
@@ -546,15 +721,23 @@ func runSkillLint(cmd *cobra.Command, _ []string) error {
 		if fm["description"] == "" {
 			errs = append(errs, "missing frontmatter: description")
 		}
-		if fm["owner"] == "" {
-			warns = append(warns, "missing frontmatter: owner (SOP ❌5)")
+		// Governance lives in the registry columns (skill update --owner /
+		// touch-reviewed / list --stale), not in frontmatter: the agentskills.io
+		// spec allows name+description only, and frontmatter loads into agent
+		// context. Their PRESENCE is now the warning (was: their absence).
+		if fm["owner"] != "" {
+			warns = append(warns, "non-standard frontmatter: owner — governance moved to the registry (skill update --owner); remove from SKILL.md")
 		}
-		if fm["last_reviewed_at"] == "" {
-			warns = append(warns, "missing frontmatter: last_reviewed_at (SOP ❌5)")
-		} else if t, perr := time.Parse("2006-01-02", fm["last_reviewed_at"]); perr == nil {
-			if days := int(time.Since(t).Hours() / 24); days > 90 {
-				warns = append(warns, fmt.Sprintf("last_reviewed_at is %d days old (>90)", days))
+		if fm["last_reviewed_at"] != "" {
+			warns = append(warns, "non-standard frontmatter: last_reviewed_at — use `skill touch-reviewed` / `skill list --stale`; remove from SKILL.md")
+			if t, perr := time.Parse("2006-01-02", fm["last_reviewed_at"]); perr == nil {
+				if days := int(time.Since(t).Hours() / 24); days > 90 {
+					warns = append(warns, fmt.Sprintf("last_reviewed_at is %d days old (>90)", days))
+				}
 			}
+		}
+		if utf8.RuneCountInString(fm["description"]) > 1024 {
+			warns = append(warns, fmt.Sprintf("description %d chars > 1024 (agentskills.io spec cap)", utf8.RuneCountInString(fm["description"])))
 		}
 		tokens := estimateSkillTokens(body)
 		if tokens > 2000 {

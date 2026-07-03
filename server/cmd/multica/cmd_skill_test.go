@@ -10,7 +10,18 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/multica-ai/multica/server/internal/cli"
 )
+
+// cliConfigFixture builds a CLIConfig for skillsSyncCheck tests; an empty
+// serverURL yields an incomplete config (the skipped path).
+func cliConfigFixture(serverURL string) cli.CLIConfig {
+	if serverURL == "" {
+		return cli.CLIConfig{}
+	}
+	return cli.CLIConfig{ServerURL: serverURL, Token: "test-token", WorkspaceID: "ws-1"}
+}
 
 func TestBuildSkillMd(t_ *testing.T) {
 	skill := map[string]any{
@@ -27,11 +38,17 @@ func TestBuildSkillMd(t_ *testing.T) {
 		"---\n",
 		"name: tc-render\n",
 		`description: "He said \"hi\" and used a \\ backslash"`,
-		"owner: 11111111-1111-1111-1111-111111111111\n",
-		"last_reviewed_at: 2026-06-09\n",
 	} {
 		if !strings.Contains(md, want) {
 			t_.Errorf("buildSkillMd missing %q\n---\n%s", want, md)
+		}
+	}
+	// SPEC-CLEAN: governance columns must NOT leak into frontmatter even when
+	// present on the record (agentskills.io allows name+description only;
+	// pulled files must survive a spec-strict lint round-trip).
+	for _, banned := range []string{"owner:", "last_reviewed_at:"} {
+		if strings.Contains(md, banned) {
+			t_.Errorf("buildSkillMd leaked governance field %q\n---\n%s", banned, md)
 		}
 	}
 	// body preserved exactly, after the closing frontmatter fence + blank line
@@ -54,6 +71,144 @@ func TestEstimateSkillTokens(t_ *testing.T) {
 		if got := estimateSkillTokens(body); got != want {
 			t_.Errorf("estimateSkillTokens(%q) = %d, want %d", body, got, want)
 		}
+	}
+}
+
+func TestEstimateSkillTokensCJKAware(t_ *testing.T) {
+	// 10 CJK runes with no whitespace: the old whitespace-split estimate saw
+	// ONE word (-> 1 token); CJK-aware counts each rune.
+	cjk := strings.Repeat("汉", 10)
+	if got := estimateSkillTokens(cjk); got != 10 {
+		t_.Errorf("pure CJK: got %d, want 10", got)
+	}
+	// Mixed: 4 CJK runes + 2 ASCII words -> 4 + floor(2*1.3) = 6
+	if got := estimateSkillTokens("计划批准 go now"); got != 6 {
+		t_.Errorf("mixed: got %d, want 6", got)
+	}
+}
+
+func skillRecordFixture(name string) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"description": "d",
+		"content":     "\n# body\n",
+		"files": []any{
+			map[string]any{"path": "references/a.md", "content": "A\n"},
+			map[string]any{"path": "../escape.md", "content": "evil"},
+		},
+	}
+}
+
+func TestWriteSkillDirAtomicSwapReplacesWholeDir(t *testing.T) {
+	dir := t.TempDir()
+	skill := skillRecordFixture("tc-x")
+
+	n, err := writeSkillDirAtomic(dir, "tc-x", skill, false)
+	if err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("files written = %d, want 1 (traversal path must be skipped)", n)
+	}
+	// plant a stray file: the swap must drop it (pull is authoritative)
+	stray := dir + "/tc-x/stale-extra.md"
+	if err := os.WriteFile(stray, []byte("old"), 0o644); err != nil {
+		t.Fatalf("plant stray: %v", err)
+	}
+	if _, err := writeSkillDirAtomic(dir, "tc-x", skill, false); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Fatalf("stray file survived the swap: %v", err)
+	}
+	got, err := os.ReadFile(dir + "/tc-x/SKILL.md")
+	if err != nil || !strings.Contains(string(got), "name: tc-x") {
+		t.Fatalf("SKILL.md after swap: %q err=%v", got, err)
+	}
+	if _, err := os.Stat(dir + "/tc-x.pull-backup"); !os.IsNotExist(err) {
+		t.Fatalf("backup dir left behind: %v", err)
+	}
+}
+
+func TestWriteSkillDirAtomicRefusesSymlinkWithoutForce(t *testing.T) {
+	dir := t.TempDir()
+	real := t.TempDir()
+	if err := os.Symlink(real, dir+"/tc-x"); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	skill := skillRecordFixture("tc-x")
+	if _, err := writeSkillDirAtomic(dir, "tc-x", skill, false); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected symlink refusal, got %v", err)
+	}
+	// the git-side dir must be untouched
+	if _, err := os.Stat(real + "/SKILL.md"); !os.IsNotExist(err) {
+		t.Fatalf("refusal must not write through the symlink: %v", err)
+	}
+	// --force replaces the link with a physical copy
+	if _, err := writeSkillDirAtomic(dir, "tc-x", skill, true); err != nil {
+		t.Fatalf("force write: %v", err)
+	}
+	if fi, err := os.Lstat(dir + "/tc-x"); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("expected physical dir after --force, got %v err=%v", fi, err)
+	}
+}
+
+func TestSkillsSyncCheck(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	skill := skillRecordFixture("tc-x")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/skills":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": "s1", "name": "tc-x"}})
+		case "/api/skills/s1":
+			_ = json.NewEncoder(w).Encode(skill)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := cliConfigFixture(srv.URL)
+	// nothing pulled yet -> WARN with missing count
+	c := skillsSyncCheck(cfg)
+	if c.OK || !strings.Contains(c.Detail, "missing") {
+		t.Fatalf("expected missing-drift WARN, got %+v", c)
+	}
+	// pull, then in-sync
+	dir := home + "/.claude/skills"
+	if _, err := writeSkillDirAtomic(dir, "tc-x", skill, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	c = skillsSyncCheck(cfg)
+	if !c.OK || !strings.Contains(c.Detail, "in sync") {
+		t.Fatalf("expected in-sync OK, got %+v", c)
+	}
+	// incomplete config -> skipped, never a failure
+	c = skillsSyncCheck(cliConfigFixture(""))
+	if !c.OK || !strings.Contains(c.Detail, "skipped") {
+		t.Fatalf("expected skipped OK, got %+v", c)
+	}
+}
+
+func TestSkillDirStatus(t *testing.T) {
+	dir := t.TempDir()
+	skill := skillRecordFixture("tc-x")
+	if got := skillDirStatus(dir, "tc-x", skill); got != "missing" {
+		t.Fatalf("status before pull = %q, want missing", got)
+	}
+	if _, err := writeSkillDirAtomic(dir, "tc-x", skill, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := skillDirStatus(dir, "tc-x", skill); got != "in-sync" {
+		t.Fatalf("status after pull = %q, want in-sync", got)
+	}
+	if err := os.WriteFile(dir+"/tc-x/references/a.md", []byte("drifted"), 0o644); err != nil {
+		t.Fatalf("mutate: %v", err)
+	}
+	if got := skillDirStatus(dir, "tc-x", skill); got != "stale" {
+		t.Fatalf("status after mutation = %q, want stale", got)
 	}
 }
 

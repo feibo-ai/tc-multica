@@ -43,6 +43,10 @@ type doctorCheck struct {
 func runDoctor(cmd *cobra.Command, _ []string) error {
 	cfg, _ := cli.LoadCLIConfigForProfile(resolveProfile(cmd))
 	checks := doctorChecks(cli.ClientVersion, RequiredCLIVersion, cfg)
+	// Soft skills-staleness probe (network; degrades to WARN/skip — see
+	// skillsSyncCheck). Appended after the pure checks so doctorChecks stays
+	// I/O-free for tests.
+	checks = append(checks, skillsSyncCheck(cfg))
 
 	output, _ := cmd.Flags().GetString("output")
 	if output == "json" {
