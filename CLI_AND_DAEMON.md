@@ -569,6 +569,10 @@ multica skill pull --all
 
 # Pull into a specific directory
 multica skill pull <name-or-id> --dir ~/.claude/skills
+
+# Compare local dirs against the registry without writing (cron/CI friendly:
+# exits non-zero on drift)
+multica skill pull --all --check
 ```
 
 `skill pull` downloads a skill (or `--all`) from the workspace registry and
@@ -580,6 +584,21 @@ resolved to its id via the workspace skill list; unsafe or empty skill names are
 rejected, and bundled-file paths that escape the skill dir (absolute or `..`) are
 skipped. Default output is JSON (`--output table` prints nothing but the stderr
 `Pulled … -> …` lines).
+
+Behavior notes:
+
+- **Atomic per skill**: each skill is built in a temp dir and swapped in — a
+  crash can never leave a half-written skill, and the swap makes pull
+  authoritative for the whole dir (stale local extras are dropped).
+- **Spec-clean frontmatter**: pulled `SKILL.md` carries `name` + `description`
+  only (agentskills.io standard). Governance fields stay in the registry —
+  manage them with `skill update --owner` / `skill touch-reviewed` /
+  `skill list --stale`.
+- **Symlink guard**: a symlinked skill dir is the git-dev layout; pull refuses
+  to replace it with a physical copy unless `--force`.
+- **`--check`**: read-only drift probe (`in-sync` / `stale` / `missing` per
+  skill), non-zero exit on any drift. `multica doctor` runs the same probe as
+  a soft check (WARN, never blocks).
 
 ### Lint Local Skills
 
@@ -593,9 +612,14 @@ multica skill lint --output json
 mirrors the MCP `skill_lint` check:
 
 - **ERROR** (exits non-zero): missing `name` or `description` frontmatter, or a
-  body over the **2000-token** budget (estimated as `floor(words × 1.3)`).
-- **WARN**: missing `owner` or `last_reviewed_at` frontmatter, or a
-  `last_reviewed_at` older than **90 days**.
+  body over the **2000-token** budget. The estimate is CJK-aware
+  (`cjk_runes + floor(non-CJK words × 1.3)`) — whitespace word counts saw a
+  Chinese paragraph as one word and never tripped the limit.
+- **WARN**: `owner` / `last_reviewed_at` **present** in frontmatter (governance
+  moved to the registry columns — `skill update --owner` / `skill
+  touch-reviewed`; the agentskills.io spec allows `name` + `description` only),
+  a present `last_reviewed_at` older than **90 days**, or a `description` over
+  **1024 chars** (spec cap).
 
 It follows symlinked skill dirs (the team installs skills as symlinks), so it
 lints the real `SKILL.md` behind each link. Use it before shipping a skill or in
