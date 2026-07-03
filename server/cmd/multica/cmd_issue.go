@@ -268,9 +268,9 @@ func init() {
 	issueListCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
 	issueListCmd.Flags().String("status", "", "Filter by status")
 	issueListCmd.Flags().String("priority", "", "Filter by priority")
-	issueListCmd.Flags().String("assignee", "", "Filter by assignee name (member, agent, or squad; fuzzy match)")
+	issueListCmd.Flags().String("assignee", "", "Filter by assignee name (member, agent, or squad; fuzzy match; @me = authenticated user)")
 	issueListCmd.Flags().String("assignee-id", "", "Filter by assignee UUID — member, agent, or squad (mutually exclusive with --assignee)")
-	issueListCmd.Flags().String("project", "", "Filter by project ID")
+	issueListCmd.Flags().String("project", "", "Filter by project: UUID, UUID prefix, or title")
 	issueListCmd.Flags().StringSlice("metadata", nil, "Filter by metadata key=value (repeatable; combined with AND). Value is JSON-parsed: 'true'/'false' → bool, numbers → number, otherwise string. Wrap as '\"42\"' to force a string when the value would otherwise sniff as a number.")
 	issueListCmd.Flags().StringSlice("label", nil, "Filter by label name (repeatable; default mode=any/OR)")
 	issueListCmd.Flags().String("labels-mode", "any", "Combine multiple --label flags: any (OR) or all (AND)")
@@ -291,10 +291,10 @@ func init() {
 	issueCreateCmd.Flags().String("description-file", "", "Read issue description from a UTF-8 file (preserves multi-line content verbatim; use this on Windows when stdin piping mangles non-ASCII bytes)")
 	issueCreateCmd.Flags().String("status", "", "Issue status")
 	issueCreateCmd.Flags().String("priority", "", "Issue priority")
-	issueCreateCmd.Flags().String("assignee", "", "Assignee name (member, agent, or squad; fuzzy match)")
+	issueCreateCmd.Flags().String("assignee", "", "Assignee name (member, agent, or squad; fuzzy match; @me = authenticated user)")
 	issueCreateCmd.Flags().String("assignee-id", "", "Assignee UUID — member, agent, or squad (mutually exclusive with --assignee)")
 	issueCreateCmd.Flags().String("parent", "", "Parent issue ID")
-	issueCreateCmd.Flags().String("project", "", "Project ID")
+	issueCreateCmd.Flags().String("project", "", "Project: UUID, UUID prefix, or title")
 	issueCreateCmd.Flags().String("start-date", "", "Start date (calendar day, YYYY-MM-DD)")
 	issueCreateCmd.Flags().String("due-date", "", "Due date (calendar day, YYYY-MM-DD)")
 	issueCreateCmd.Flags().Bool("allow-duplicate", false, "Allow creating an issue even when an active duplicate exists")
@@ -308,9 +308,9 @@ func init() {
 	issueUpdateCmd.Flags().String("description-file", "", "Read new description from a UTF-8 file (preserves multi-line content verbatim; use this on Windows when stdin piping mangles non-ASCII bytes)")
 	issueUpdateCmd.Flags().String("status", "", "New status")
 	issueUpdateCmd.Flags().String("priority", "", "New priority")
-	issueUpdateCmd.Flags().String("assignee", "", "New assignee name (member, agent, or squad; fuzzy match)")
+	issueUpdateCmd.Flags().String("assignee", "", "New assignee name (member, agent, or squad; fuzzy match; @me = authenticated user)")
 	issueUpdateCmd.Flags().String("assignee-id", "", "New assignee UUID — member, agent, or squad (mutually exclusive with --assignee)")
-	issueUpdateCmd.Flags().String("project", "", "Project ID")
+	issueUpdateCmd.Flags().String("project", "", "Project: UUID, UUID prefix, or title")
 	issueUpdateCmd.Flags().String("start-date", "", "New start date (calendar day, YYYY-MM-DD; pass empty string to clear)")
 	issueUpdateCmd.Flags().String("due-date", "", "New due date (calendar day, YYYY-MM-DD)")
 	issueUpdateCmd.Flags().String("parent", "", "Parent issue ID (use --parent \"\" to clear)")
@@ -1933,6 +1933,15 @@ func pickAssigneeFromFlags(ctx context.Context, client *cli.APIClient, cmd *cobr
 	}
 	if nameSet {
 		name, _ := cmd.Flags().GetString(nameFlag)
+		// `@me` short-circuits name matching: resolve the token's own user via
+		// /api/me so agents/scripts need no `user list` round-trip for self.
+		if strings.EqualFold(strings.TrimSpace(name), "@me") {
+			t, i, err := resolveSelfAssignee(ctx, client, kinds)
+			if err != nil {
+				return "", "", true, err
+			}
+			return t, i, true, nil
+		}
 		t, i, err := resolveAssignee(ctx, client, name, kinds)
 		if err != nil {
 			return "", "", true, err
@@ -1940,6 +1949,23 @@ func pickAssigneeFromFlags(ctx context.Context, client *cli.APIClient, cmd *cobr
 		return t, i, true, nil
 	}
 	return "", "", false, nil
+}
+
+// resolveSelfAssignee resolves `@me` to the authenticated user (member kind).
+func resolveSelfAssignee(ctx context.Context, client *cli.APIClient, kinds assigneeKinds) (string, string, error) {
+	if !kinds.member {
+		return "", "", fmt.Errorf("@me resolves to a member, which is not assignable here (%s)", kinds.describe())
+	}
+	var me struct {
+		ID string `json:"id"`
+	}
+	if err := client.GetJSON(ctx, "/api/me", &me); err != nil {
+		return "", "", fmt.Errorf("resolve @me: %w", err)
+	}
+	if me.ID == "" {
+		return "", "", fmt.Errorf("resolve @me: /api/me returned no user id")
+	}
+	return "member", me.ID, nil
 }
 
 func formatAssignee(issue map[string]any, actors actorDisplayLookup) string {

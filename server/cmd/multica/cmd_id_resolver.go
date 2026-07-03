@@ -348,7 +348,98 @@ func resolveAutopilotTriggerID(ctx context.Context, client *cli.APIClient, autop
 }
 
 func resolveProjectID(ctx context.Context, client *cli.APIClient, input string) (resolvedID, error) {
-	return resolveIDByPrefix(ctx, client, "project", input, fetchProjectCandidates)
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return resolvedID{}, fmt.Errorf("project id is required")
+	}
+	if uuidRegexp.MatchString(trimmed) {
+		return resolvedID{ID: trimmed, Display: trimmed}, nil
+	}
+
+	candidates, err := fetchProjectCandidates(ctx, client)
+	if err != nil {
+		return resolvedID{}, fmt.Errorf("resolve project: %w", err)
+	}
+
+	// UUID-prefix semantics keep priority so a hex-looking title can never
+	// shadow an id prefix; zero prefix hits fall through to title matching.
+	if prefix, perr := normalizeUUIDPrefix(trimmed); perr == nil {
+		matches := make([]idCandidate, 0, 1)
+		for _, c := range candidates {
+			if c.ID != "" && strings.HasPrefix(compactUUID(c.ID), prefix) {
+				matches = append(matches, c)
+			}
+		}
+		if len(matches) == 1 {
+			return resolvedID{ID: matches[0].ID, Display: candidateDisplay(matches[0])}, nil
+		}
+		if len(matches) > 1 {
+			return resolvedID{}, ambiguousIDPrefixError("project", trimmed, matches)
+		}
+	}
+
+	// Title matching: exact (case-insensitive) → unique prefix → unique
+	// substring. Lets `--project "内部工具"` work without the
+	// `project list --full-id` copy-the-UUID dance.
+	matches := matchCandidatesByDisplay(candidates, trimmed)
+	switch len(matches) {
+	case 0:
+		return resolvedID{}, fmt.Errorf("no project found matching id prefix or title %q; run `multica project list --full-id` to inspect", trimmed)
+	case 1:
+		return resolvedID{ID: matches[0].ID, Display: candidateDisplay(matches[0])}, nil
+	default:
+		return resolvedID{}, ambiguousProjectTitleError(trimmed, matches)
+	}
+}
+
+func candidateDisplay(c idCandidate) string {
+	if c.Display != "" {
+		return c.Display
+	}
+	return c.ID
+}
+
+// matchCandidatesByDisplay matches candidates by Display name in priority
+// tiers: exact (case-insensitive) beats prefix beats substring. A non-empty
+// higher tier short-circuits lower tiers so an exact title always wins.
+func matchCandidatesByDisplay(candidates []idCandidate, input string) []idCandidate {
+	inputLower := strings.ToLower(strings.TrimSpace(input))
+	if inputLower == "" {
+		return nil
+	}
+	var exact, prefix, substr []idCandidate
+	for _, c := range candidates {
+		if c.ID == "" || c.Display == "" {
+			continue
+		}
+		d := strings.ToLower(c.Display)
+		switch {
+		case d == inputLower:
+			exact = append(exact, c)
+		case strings.HasPrefix(d, inputLower):
+			prefix = append(prefix, c)
+		case strings.Contains(d, inputLower):
+			substr = append(substr, c)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	if len(prefix) > 0 {
+		return prefix
+	}
+	return substr
+}
+
+func ambiguousProjectTitleError(input string, matches []idCandidate) error {
+	sort.Slice(matches, func(i, j int) bool {
+		return matches[i].ID < matches[j].ID
+	})
+	parts := make([]string, 0, len(matches))
+	for _, m := range matches {
+		parts = append(parts, "  "+m.ID+"  "+m.Display)
+	}
+	return fmt.Errorf("ambiguous project title %q; matches:\n%s\nUse more characters or the full UUID from `multica project list --full-id`", input, strings.Join(parts, "\n"))
 }
 
 func fetchProjectCandidates(ctx context.Context, client *cli.APIClient) ([]idCandidate, error) {

@@ -135,3 +135,4 @@ grep -n 'extractIdentifiers(\|extractClosingIdentifiers(\|derivePRState(' intern
 grep -n 'prevIssue.Status == "backlog"\|func (h \*Handler) shouldEnqueueAgentTask' internal/handler/issue.go
 grep -n 'func notifyParentOfChildDone'       internal/handler/issue_child_done.go
 ```
+- `server/cmd/multica/cmd_issue.go` (`pickAssigneeFromFlags`, `resolveSelfAssignee`) resolves `--assignee`; the literal `@me` maps to the authenticated user via `/api/me`. `server/cmd/multica/cmd_auth.go` (`whoamiCmd`) provides `multica whoami` for one-step identity resolution.

@@ -85,6 +85,7 @@ Authenticate using a personal access token directly. Useful for headless environ
 
 ```bash
 multica auth status
+multica whoami --output json   # one-step identity: {"user_id", "name", "email", "workspace_id"}
 ```
 
 Shows your current server, user, and token validity.
@@ -354,10 +355,11 @@ multica issue get <id> --output json
 
 ```bash
 multica issue create --title "Fix login bug" --description "..." --priority high --assignee "Lambda"
+multica issue create --title "Fix login bug" --assignee @me
 multica issue create --title "Fix login bug" --assignee-id 5fb87ac7-23b5-4a7a-81fa-ed295a54545d
 ```
 
-Flags: `--title` (required), `--description`, `--status`, `--priority`, `--assignee` / `--assignee-id`, `--parent`, `--project`, `--due-date`. Pass `--assignee-id <uuid>` (mutually exclusive with `--assignee`) when scripting against the IDs returned by `multica workspace member list --output json` / `multica agent list --output json`.
+Flags: `--title` (required), `--description`, `--status`, `--priority`, `--assignee` / `--assignee-id`, `--parent`, `--project`, `--due-date`. `--assignee @me` resolves to the authenticated user (no `user list` lookup needed). Pass `--assignee-id <uuid>` (mutually exclusive with `--assignee`) when scripting against the IDs returned by `multica workspace member list --output json` / `multica agent list --output json`.
 
 ### Update Issue
 
@@ -695,7 +697,9 @@ multica project delete <id>
 ### Associating Issues with Projects
 
 Use the `--project` flag on `issue create` / `issue update` to attach an issue to a
-project, or on `issue list` to filter issues by project:
+project, or on `issue list` to filter issues by project. The value can be a full UUID,
+a UUID prefix (>=4 hex chars), or the project **title** (case-insensitive; exact match
+beats prefix beats substring; ambiguous titles error out listing the candidates):
 
 ```bash
 multica issue create --title "Login bug" --project <project-id>
