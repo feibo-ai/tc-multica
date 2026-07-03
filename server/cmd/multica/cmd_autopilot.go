@@ -614,8 +614,9 @@ func runAutopilotTriggerRotateURL(cmd *cobra.Command, args []string) error {
 		answer, _ := reader.ReadString('\n')
 		answer = strings.TrimSpace(strings.ToLower(answer))
 		if answer != "y" && answer != "yes" {
-			fmt.Fprintln(os.Stderr, "Aborted.")
-			return nil
+			// Non-zero exit so scripted callers can't mistake an auto-aborted
+			// prompt (e.g. stdin consumed by a pipe) for success.
+			return fmt.Errorf("aborted — confirmation not received (use --yes to skip the prompt in scripts)")
 		}
 	}
 

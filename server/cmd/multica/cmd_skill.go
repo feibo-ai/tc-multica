@@ -890,8 +890,10 @@ func runSkillDelete(cmd *cobra.Command, args []string) error {
 		answer, _ := reader.ReadString('\n')
 		answer = strings.TrimSpace(strings.ToLower(answer))
 		if answer != "y" && answer != "yes" {
-			fmt.Println("Aborted.")
-			return nil
+			// Non-zero exit: piping ids into a `while ... delete` loop eats
+			// stdin, the prompt auto-aborts, and `&& echo deleted` used to
+			// fire on the nil return — reporting deletions that never happened.
+			return fmt.Errorf("aborted — confirmation not received (use --yes to skip the prompt in scripts)")
 		}
 	}
 
