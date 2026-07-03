@@ -72,10 +72,54 @@ var authIssueTokenCmd = &cobra.Command{
 // auto-detected LAN IP isn't the one the browser can reach.
 const callbackHostFlag = "callback-host"
 
+var whoamiCmd = &cobra.Command{
+	Use:   "whoami",
+	Short: "Print the authenticated user: user_id / name / email (one-step $ME resolution)",
+	Long: "Resolve the current token to its user in one call. Replaces the " +
+		"`auth status` + `user list` two-step that agent skills used to prescribe " +
+		"for resolving $ME_UID / $ME_NAME at runtime.",
+	RunE: runWhoami,
+}
+
+func runWhoami(cmd *cobra.Command, _ []string) error {
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	var me struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Email string `json:"email"`
+	}
+	if err := client.GetJSON(ctx, "/api/me", &me); err != nil {
+		return fmt.Errorf("whoami: %w (run 'multica login' to authenticate)", err)
+	}
+
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, map[string]any{
+			"user_id":      me.ID,
+			"name":         me.Name,
+			"email":        me.Email,
+			"workspace_id": client.WorkspaceID,
+		})
+	}
+	fmt.Fprintf(os.Stdout, "User ID:  %s\nName:     %s\nEmail:    %s\n", me.ID, me.Name, me.Email)
+	if client.WorkspaceID != "" {
+		fmt.Fprintf(os.Stdout, "Workspace: %s\n", client.WorkspaceID)
+	}
+	return nil
+}
+
 func init() {
 	authCmd.AddCommand(authStatusCmd)
 	authCmd.AddCommand(authLogoutCmd)
 	authCmd.AddCommand(authIssueTokenCmd)
+	whoamiCmd.Flags().String("output", "table", "Output format: table or json")
 
 	authIssueTokenCmd.Flags().String("user-email", "", "Target user's email (required; user must already be a workspace member)")
 	authIssueTokenCmd.Flags().String("name", "", "PAT label (required; e.g. 'autopilot-bot-2026-q2')")

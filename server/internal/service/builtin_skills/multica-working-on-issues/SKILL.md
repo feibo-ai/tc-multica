@@ -164,6 +164,11 @@ multica issue status <child-id> todo   # promote when the previous step is truly
 
 Creating every serial step as `todo` enqueues the whole chain at once.
 
+`--assignee` accepts a name (fuzzy match over members/agents/squads) or the literal
+`@me`, which resolves to the authenticated user via `/api/me` — no `user list` lookup
+needed for self-assignment. `multica whoami --output json` prints the current
+`user_id` / `name` / `email` in one call.
+
 ## Incorrect → correct
 
 PR title (link the issue):

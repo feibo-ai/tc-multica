@@ -9,3 +9,4 @@
 - `server/cmd/server/router.go` exposes `/api/projects` plus `/api/projects/{projectId}/resources` routes.
 - `server/pkg/db/queries/project_resource.sql` is the CRUD query surface for `project_resource` rows.
 - Project resources are written into `.multica/project/resources.json` for agent workdirs.
+- `server/cmd/multica/cmd_id_resolver.go` (`resolveProjectID`, `matchCandidatesByDisplay`) resolves project references everywhere a `<project-id>` / `--project` is accepted: full UUID, UUID prefix, or title (exact → prefix → substring, ambiguous errors).

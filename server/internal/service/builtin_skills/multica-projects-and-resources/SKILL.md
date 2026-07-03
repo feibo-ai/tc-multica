@@ -44,6 +44,11 @@ multica project resource update <project-id> <resource-id> --url <new-github-url
 multica project resource remove <project-id> <resource-id> --output json
 ```
 
+`<project-id>` accepts a full UUID, a UUID prefix (≥4 hex chars), or the project **title**
+(case-insensitive; exact match beats prefix beats substring; ambiguous titles error out and
+list the candidates). The same resolution applies to `--project` on `issue create` / `issue update`.
+
+
 Use `--ref '<json>'` only for resource types or payloads not covered by shortcuts.
 
 `--dri` (SOP P-5: the one human accountable), `--start-date` / `--due-date` (calendar day, `YYYY-MM-DD`), and `--priority` (`urgent|high|medium|low|none`) are settable on both `create` and `update`. On `update`, pass an empty string to `--start-date` / `--due-date` to clear the date. The server validates the priority enum and date format and rejects bad values.
