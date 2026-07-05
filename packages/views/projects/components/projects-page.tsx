@@ -1,16 +1,18 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import { Plus, FolderKanban, Rows3, LayoutGrid, Search, ListTodo } from "lucide-react";
+import { Plus, FolderKanban, Rows3, LayoutGrid, Search, ListTodo, ChevronDown, ChevronRight } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { useUpdateProject } from "@multica/core/projects/mutations";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
+import { useActorName } from "@multica/core/workspace/hooks";
 import { useModalStore } from "@multica/core/modals";
 import { AppLink } from "../../navigation";
 import { IssuesSurface } from "../../issues/components";
 import { ActorAvatar } from "../../common/actor-avatar";
+import { ActorAvatar as ActorAvatarBase } from "@multica/ui/components/common/actor-avatar";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
@@ -226,9 +228,105 @@ function ProjectCardCompact({ project }: { project: Project }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Lead grouping — the projects grid is grouped by 负责人 (project lead) so the
+// board reads as "whose projects are these" rather than one flat wall. A lead
+// is polymorphic (member or agent); projects with no lead collect into a
+// trailing "unassigned" bucket. Grouping is pure client-side over the
+// already-fetched list, so it needs no extra query.
+// ---------------------------------------------------------------------------
+
+interface LeadGroup {
+  key: string;
+  leadType: "member" | "agent" | null;
+  leadId: string | null;
+  name: string;
+  projects: Project[];
+}
+
+function buildLeadGroups(
+  projects: Project[],
+  getActorName: (type: string, id: string) => string,
+  unassignedLabel: string,
+): LeadGroup[] {
+  const groups = new Map<string, LeadGroup>();
+  for (const project of projects) {
+    const hasLead = Boolean(project.lead_type && project.lead_id);
+    const key = hasLead ? `${project.lead_type}:${project.lead_id}` : "unassigned";
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        leadType: hasLead ? project.lead_type : null,
+        leadId: hasLead ? project.lead_id : null,
+        name:
+          project.lead_type && project.lead_id
+            ? getActorName(project.lead_type, project.lead_id)
+            : unassignedLabel,
+        projects: [],
+      };
+      groups.set(key, group);
+    }
+    group.projects.push(project);
+  }
+  // Named leads alphabetically; the unassigned bucket always trails so the
+  // projects still needing a lead read as the loose ends at the bottom.
+  return [...groups.values()].sort((a, b) => {
+    if (a.key === "unassigned") return 1;
+    if (b.key === "unassigned") return -1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  });
+}
+
+function LeadGroupHeader({
+  group,
+  collapsed,
+  onToggle,
+  compact,
+}: {
+  group: LeadGroup;
+  collapsed: boolean;
+  onToggle: () => void;
+  compact?: boolean;
+}) {
+  const { getActorInitials, getActorAvatarUrl } = useActorName();
+  const Chevron = collapsed ? ChevronRight : ChevronDown;
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={!collapsed}
+      className={cn(
+        "flex w-full items-center gap-2 text-left transition-colors",
+        compact
+          ? "h-9 border-b bg-muted/20 px-4 hover:bg-muted/40"
+          : "rounded-md px-1.5 py-1 hover:bg-accent/40",
+      )}
+    >
+      <Chevron className="size-4 shrink-0 text-muted-foreground" />
+      {group.leadType && group.leadId ? (
+        <ActorAvatarBase
+          name={group.name}
+          initials={getActorInitials(group.leadType, group.leadId)}
+          avatarUrl={getActorAvatarUrl(group.leadType, group.leadId)}
+          isAgent={group.leadType === "agent"}
+          size={20}
+        />
+      ) : (
+        <span className="inline-flex h-5 w-5 shrink-0 rounded-full border border-dashed border-muted-foreground/40" />
+      )}
+      <span className="truncate text-sm font-medium">{group.name}</span>
+      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+        {group.projects.length}
+      </span>
+    </button>
+  );
+}
+
 export function ProjectsPage() {
   const { t } = useT("projects");
   const wsId = useWorkspaceId();
+  const { getActorName } = useActorName();
   // The unified tab's top-level sub-view. Defaults to the project grid
   // (completion criterion #2); the "All Issues" toggle swaps in the
   // cross-project flat issue surface. Ephemeral UI state — entering the tab
@@ -237,6 +335,9 @@ export function ProjectsPage() {
   const [mainView, setMainView] = useState<"projects" | "allIssues">("projects");
   const viewMode = useProjectViewStore((s) => s.viewMode);
   const setViewMode = useProjectViewStore((s) => s.setViewMode);
+  const collapsedLeadGroups = useProjectViewStore((s) => s.collapsedLeadGroups);
+  const toggleLeadGroup = useProjectViewStore((s) => s.toggleLeadGroup);
+  const collapsedSet = useMemo(() => new Set(collapsedLeadGroups), [collapsedLeadGroups]);
   const isCompact = viewMode === "compact";
   // The "Without DRI" chip toggles a server-side filter (the backend route
   // GET /api/projects?without_dri=true returns the triage list of projects
@@ -257,6 +358,12 @@ export function ProjectsPage() {
       p.title.toLowerCase().includes(q) || matchesPinyin(p.title, q)
     );
   }, [projects, search]);
+
+  const unassignedLabel = t(($) => $.group.unassigned);
+  const leadGroups = useMemo(
+    () => buildLeadGroups(filteredProjects, getActorName, unassignedLabel),
+    [filteredProjects, getActorName, unassignedLabel],
+  );
 
   return (
     <div className="flex flex-1 min-h-0 flex-col">
@@ -442,17 +549,47 @@ export function ProjectsPage() {
                   <span className="text-left">{t(($) => $.table.created)}</span>
                 </div>
                 <div className="pb-4">
-                  {filteredProjects.map((project) => (
-                    <ProjectCardCompact key={project.id} project={project} />
-                  ))}
+                  {leadGroups.map((group) => {
+                    const collapsed = collapsedSet.has(group.key);
+                    return (
+                      <div key={group.key}>
+                        <LeadGroupHeader
+                          group={group}
+                          collapsed={collapsed}
+                          onToggle={() => toggleLeadGroup(group.key)}
+                          compact
+                        />
+                        {!collapsed &&
+                          group.projects.map((project) => (
+                            <ProjectCardCompact key={project.id} project={project} />
+                          ))}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
           ) : (
-            <div className="pt-4 pb-5 px-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {filteredProjects.map((project) => (
-                <ProjectCard key={project.id} project={project} />
-              ))}
+            <div className="flex flex-col gap-4 px-5 pt-4 pb-5">
+              {leadGroups.map((group) => {
+                const collapsed = collapsedSet.has(group.key);
+                return (
+                  <div key={group.key}>
+                    <LeadGroupHeader
+                      group={group}
+                      collapsed={collapsed}
+                      onToggle={() => toggleLeadGroup(group.key)}
+                    />
+                    {!collapsed && (
+                      <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        {group.projects.map((project) => (
+                          <ProjectCard key={project.id} project={project} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

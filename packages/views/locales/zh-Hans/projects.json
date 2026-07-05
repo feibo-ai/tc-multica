@@ -12,6 +12,12 @@
     "search_placeholder": "搜索项目...",
     "no_search_results": "未找到匹配的项目"
   },
+  "group": {
+    "unassigned": "未分配"
+  },
+  "rail": {
+    "back": "返回项目大屏"
+  },
   "health": {
     "on_track": "正常",
     "at_risk": "有风险",

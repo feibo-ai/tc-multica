@@ -20,6 +20,12 @@
   "distribution": "Tasks",
   "distribution_help": "Tasks assigned to this person plus their agents, by status (an AI-native team's work mostly sits on the agents)",
   "blocked_help": "Tasks stuck in the blocked status",
+  "todo": {
+    "title": "Today's TODO",
+    "empty": "No to-dos",
+    "view_all": "View all {{n}}",
+    "open_full": "Open all {{n}} on member page"
+  },
   "status": {
     "backlog": "Backlog",
     "todo": "To do",

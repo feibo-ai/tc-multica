@@ -1,13 +1,14 @@
 "use client";
 
-import { FolderKanban } from "lucide-react";
+import { ArrowLeft, FolderKanban } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
+import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
-import { AppLink } from "../../navigation";
+import { AppLink, useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
 import { ProjectIcon } from "./project-icon";
 
@@ -19,12 +20,24 @@ export function ProjectListRail({ currentProjectId }: { currentProjectId: string
   const { t } = useT("projects");
   const wsId = useWorkspaceId();
   const wsPaths = useWorkspacePaths();
+  const navigation = useNavigation();
   const { data: projects = [], isLoading } = useQuery(projectListOptions(wsId));
 
   return (
     <div className="flex h-full flex-col border-r bg-muted/10">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-        <FolderKanban className="h-3.5 w-3.5 text-muted-foreground" />
+      <div className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => navigation.push(wsPaths.projects())}
+          aria-label={t(($) => $.rail.back)}
+          title={t(($) => $.rail.back)}
+          className="shrink-0 text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Button>
+        <FolderKanban className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="truncate text-xs font-medium text-muted-foreground">
           {t(($) => $.page.title)}
         </span>

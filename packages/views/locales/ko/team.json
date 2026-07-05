@@ -20,6 +20,12 @@
   "distribution": "작업",
   "distribution_help": "이 사람과 그 에이전트에게 배정된 작업을 상태별로 표시합니다 (AI 네이티브 팀의 작업은 대부분 에이전트에 있습니다)",
   "blocked_help": "막힘 상태에 멈춰 있는 작업",
+  "todo": {
+    "title": "오늘의 TODO",
+    "empty": "할 일이 없습니다",
+    "view_all": "전체 보기 ({{n}})",
+    "open_full": "멤버 페이지에서 전체 {{n}}개 보기"
+  },
   "status": {
     "backlog": "백로그",
     "todo": "할 일",

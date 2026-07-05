@@ -1,9 +1,12 @@
 "use client";
 
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { teamOverviewOptions } from "@multica/core/team";
+import { issueListOptions } from "@multica/core/issues/queries";
+import type { Issue } from "@multica/core/types";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
 
 import { useT } from "../i18n";
@@ -20,6 +23,27 @@ export function TeamOverviewPage() {
   const paths = useWorkspacePaths();
   const { data, isLoading } = useQuery(teamOverviewOptions(wsId));
   const members = data?.members ?? [];
+
+  // Fetch the workspace issue list once and bucket each member's own TODO-status
+  // issues by user_id, so every card gets its preview without firing a query of
+  // its own. Members' assignee_id is their user_id (matching actor conventions).
+  const { data: allIssues } = useQuery(issueListOptions(wsId));
+  const todosByUser = useMemo(() => {
+    const map = new Map<string, Issue[]>();
+    for (const issue of allIssues ?? []) {
+      if (
+        issue.status !== "todo" ||
+        issue.assignee_type !== "member" ||
+        !issue.assignee_id
+      ) {
+        continue;
+      }
+      const list = map.get(issue.assignee_id);
+      if (list) list.push(issue);
+      else map.set(issue.assignee_id, [issue]);
+    }
+    return map;
+  }, [allIssues]);
 
   return (
     <div className="flex h-full flex-col">
@@ -49,7 +73,11 @@ export function TeamOverviewPage() {
         ) : (
           <CardGrid>
             {members.map((m) => (
-              <TeamMemberCard key={m.member_id} member={m} />
+              <TeamMemberCard
+                key={m.member_id}
+                member={m}
+                todos={todosByUser.get(m.user_id) ?? []}
+              />
             ))}
           </CardGrid>
         )}
