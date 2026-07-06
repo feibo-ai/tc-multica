@@ -1,20 +1,44 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { I18nProvider } from "@multica/core/i18n/react";
+import { WorkspaceSlugProvider } from "@multica/core/paths";
 import type { TeamOverviewMember } from "@multica/core/team";
+import type { Issue } from "@multica/core/types";
 
 import enCommon from "../locales/en/common.json";
 import enMembers from "../locales/en/members.json";
 import enTeam from "../locales/en/team.json";
+import { NavigationProvider, type NavigationAdapter } from "../navigation";
 import { TeamMemberCard } from "./member-card";
 
 const TEST_RESOURCES = {
   en: { common: enCommon, team: enTeam, members: enMembers },
 };
 
-function renderCard(member: Partial<TeamOverviewMember>) {
+const nav: NavigationAdapter = {
+  push: vi.fn(),
+  replace: vi.fn(),
+  back: vi.fn(),
+  pathname: "/",
+  searchParams: new URLSearchParams(),
+  getShareableUrl: (p: string) => p,
+};
+
+function todo(over: Partial<Issue>): Issue {
+  return {
+    id: "i1",
+    identifier: "MUL-1",
+    title: "A todo",
+    status: "todo",
+    assignee_type: "member",
+    assignee_id: "u1",
+    ...over,
+  } as unknown as Issue;
+}
+
+function renderCard(member: Partial<TeamOverviewMember>, todos: Issue[] = []) {
   const full: TeamOverviewMember = {
     member_id: "m1",
     user_id: "u1",
@@ -40,7 +64,11 @@ function renderCard(member: Partial<TeamOverviewMember>) {
   };
   return render(
     <I18nProvider resources={TEST_RESOURCES} locale="en">
-      <TeamMemberCard member={full} />
+      <NavigationProvider value={nav}>
+        <WorkspaceSlugProvider slug="acme">
+          <TeamMemberCard member={full} todos={todos} />
+        </WorkspaceSlugProvider>
+      </NavigationProvider>
     </I18nProvider>,
   );
 }
@@ -82,5 +110,28 @@ describe("TeamMemberCard", () => {
       .getAllByText(/In progress/)
       .find((el) => el.textContent?.includes("4"));
     expect(inProgress).toBeDefined();
+  });
+
+  it("previews the first three TODO issues and hides the rest behind view-all", () => {
+    renderCard(
+      { user_id: "u1", issues_by_status: { todo: 4 } },
+      [
+        todo({ id: "i1", identifier: "MUL-1", title: "Write the spec" }),
+        todo({ id: "i2", identifier: "MUL-2", title: "Review the PR" }),
+        todo({ id: "i3", identifier: "MUL-3", title: "Ship the fix" }),
+        todo({ id: "i4", identifier: "MUL-4", title: "Draft the case" }),
+      ],
+    );
+    expect(screen.getByText("Today's TODO")).toBeInTheDocument();
+    expect(screen.getByText("Write the spec")).toBeInTheDocument();
+    // The fourth item is only reachable via the full-list popover.
+    expect(screen.queryByText("Draft the case")).not.toBeInTheDocument();
+    expect(screen.getByText("View all 4")).toBeInTheDocument();
+  });
+
+  it("shows an empty state when the member has no TODO issues", () => {
+    renderCard({ user_id: "u1", issues_by_status: {} });
+    expect(screen.getByText("Today's TODO")).toBeInTheDocument();
+    expect(screen.getByText("No to-dos")).toBeInTheDocument();
   });
 });

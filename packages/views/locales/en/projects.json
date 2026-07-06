@@ -12,6 +12,12 @@
     "search_placeholder": "Search projects...",
     "no_search_results": "No results match your search"
   },
+  "group": {
+    "unassigned": "Unassigned"
+  },
+  "rail": {
+    "back": "Back to projects"
+  },
   "health": {
     "on_track": "On track",
     "at_risk": "At risk",

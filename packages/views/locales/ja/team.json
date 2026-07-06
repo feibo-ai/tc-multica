@@ -20,6 +20,12 @@
   "distribution": "タスク",
   "distribution_help": "この人本人とそのエージェントに割り当てられたタスク（ステータス別。AI-native なチームでは作業の大半がエージェントに乗ります）",
   "blocked_help": "ブロック状態で止まっているタスク",
+  "todo": {
+    "title": "今日の TODO",
+    "empty": "未着手のタスクはありません",
+    "view_all": "すべて表示（{{n}}）",
+    "open_full": "メンバーページで全 {{n}} 件を開く"
+  },
   "status": {
     "backlog": "バックログ",
     "todo": "未着手",

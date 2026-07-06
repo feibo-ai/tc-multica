@@ -12,6 +12,12 @@
     "search_placeholder": "プロジェクトを検索...",
     "no_search_results": "検索条件に一致する結果はありません"
   },
+  "group": {
+    "unassigned": "未割り当て"
+  },
+  "rail": {
+    "back": "プロジェクト一覧へ戻る"
+  },
   "health": {
     "on_track": "順調",
     "at_risk": "リスクあり",

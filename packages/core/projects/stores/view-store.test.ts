@@ -26,7 +26,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
-  useProjectViewStore.setState({ viewMode: "comfortable" });
+  useProjectViewStore.setState({ viewMode: "comfortable", collapsedLeadGroups: [] });
   setCurrentWorkspace(null, null);
 });
 
@@ -44,7 +44,7 @@ describe("useProjectViewStore", () => {
     expect(useProjectViewStore.getState().viewMode).toBe("comfortable");
   });
 
-  it("partialize persists only viewMode under the workspace-namespaced key", async () => {
+  it("partialize persists viewMode and collapsed lead groups under the workspace-namespaced key", async () => {
     setCurrentWorkspace("acme", "ws_a");
     await flush();
     useProjectViewStore.getState().setViewMode("comfortable");
@@ -52,7 +52,16 @@ describe("useProjectViewStore", () => {
     const raw = localStorage.getItem("multica_projects_view:acme");
     expect(raw).not.toBeNull();
     const parsed = JSON.parse(raw as string);
-    expect(parsed.state).toEqual({ viewMode: "comfortable" });
+    expect(parsed.state).toEqual({ viewMode: "comfortable", collapsedLeadGroups: [] });
+  });
+
+  it("toggleLeadGroup adds then removes a group key", () => {
+    const { toggleLeadGroup } = useProjectViewStore.getState();
+    expect(useProjectViewStore.getState().collapsedLeadGroups).toEqual([]);
+    toggleLeadGroup("member:u1");
+    expect(useProjectViewStore.getState().collapsedLeadGroups).toEqual(["member:u1"]);
+    toggleLeadGroup("member:u1");
+    expect(useProjectViewStore.getState().collapsedLeadGroups).toEqual([]);
   });
 
   it("rehydrates a different saved viewMode on workspace switch", async () => {

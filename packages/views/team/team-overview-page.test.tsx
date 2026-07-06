@@ -13,13 +13,27 @@ import { NavigationProvider, type NavigationAdapter } from "../navigation";
 const useQueryMock = vi.fn();
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
-  useQuery: () => useQueryMock(),
+  useQuery: (opts: unknown) => useQueryMock(opts),
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 vi.mock("@multica/core/paths", () => ({
   useWorkspacePaths: () => ({ projects: () => "/ws-1/projects" }),
 }));
-vi.mock("@multica/core/team", () => ({ teamOverviewOptions: () => ({}) }));
+// Tag the two query-option factories so the shared useQuery mock can hand each
+// call the right shape — the team overview object vs. the flat issue list.
+vi.mock("@multica/core/team", () => ({ teamOverviewOptions: () => ({ __q: "team" }) }));
+vi.mock("@multica/core/issues/queries", () => ({ issueListOptions: () => ({ __q: "issues" }) }));
+
+function mockQueries(overview: {
+  viewer_member_id: string;
+  members: TeamOverviewMember[];
+}) {
+  useQueryMock.mockImplementation((opts: { __q?: string }) =>
+    opts?.__q === "issues"
+      ? { data: [], isLoading: false }
+      : { data: overview, isLoading: false },
+  );
+}
 
 import { TeamOverviewPage } from "./team-overview-page";
 
@@ -78,20 +92,14 @@ describe("TeamOverviewPage", () => {
   });
 
   it("shows the team tab and the empty state when there are no members", () => {
-    useQueryMock.mockReturnValue({
-      data: { viewer_member_id: "", members: [] },
-      isLoading: false,
-    });
+    mockQueries({ viewer_member_id: "", members: [] });
     renderPage();
     expect(screen.getByText("Team")).toBeInTheDocument();
     expect(screen.getByText("No team members yet")).toBeInTheDocument();
   });
 
   it("renders a card per member", () => {
-    useQueryMock.mockReturnValue({
-      data: { viewer_member_id: "m1", members: [member({ name: "Alice" })] },
-      isLoading: false,
-    });
+    mockQueries({ viewer_member_id: "m1", members: [member({ name: "Alice" })] });
     renderPage();
     expect(screen.getByText("Alice")).toBeInTheDocument();
   });

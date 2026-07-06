@@ -20,6 +20,12 @@
   "distribution": "任务",
   "distribution_help": "TA 本人 + 名下智能体被指派的任务（按状态分布；AI-native 团队的活多在智能体上）",
   "blocked_help": "处于「卡住（阻塞）」状态的任务数",
+  "todo": {
+    "title": "今日 TODO",
+    "empty": "暂无待办事项",
+    "view_all": "查看全部 {{n}} 个",
+    "open_full": "在成员页查看全部 {{n}} 个"
+  },
   "status": {
     "backlog": "待规划",
     "todo": "待办",

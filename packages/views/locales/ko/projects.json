@@ -12,6 +12,12 @@
     "search_placeholder": "프로젝트 검색...",
     "no_search_results": "검색 결과가 없습니다"
   },
+  "group": {
+    "unassigned": "미지정"
+  },
+  "rail": {
+    "back": "프로젝트 대시보드로"
+  },
   "health": {
     "on_track": "정상",
     "at_risk": "위험",
