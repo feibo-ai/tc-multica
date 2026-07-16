@@ -425,6 +425,40 @@ const RuntimeUsageSchema = z.object({
 
 export const RuntimeUsageListSchema = z.array(RuntimeUsageSchema);
 
+const RecordedUsageRowSchema = z.object({
+  date: z.string().default(""),
+  runtime_id: z.string().default(""),
+  owner_id: z.string().default(""),
+  agent_id: z.string().default(""),
+  provider: z.string().default(""),
+  source_kind: z.string().default(""),
+  model: z.string().default(""),
+  accounting_generation: z.string().default(""),
+  confidence: z.string().default(""),
+  coverage: z.string().default("unconfigured"),
+  input_tokens: z.number().default(0),
+  output_tokens: z.number().default(0),
+  cache_read_tokens: z.number().default(0),
+  cache_write_tokens: z.number().default(0),
+  reasoning_tokens: z.number().default(0),
+  event_count: z.number().default(0),
+  task_count: z.number().default(0),
+}).loose();
+
+export const RecordedUsageResponseSchema = z.object({
+  schema_version: z.number().default(2),
+  rows: z.array(RecordedUsageRowSchema).default([]),
+  health: z.object({
+    state: z.string().default("unconfigured"),
+    coverage_watermark: z.string().optional(),
+    updated_at: z.string().optional(),
+  }).loose().default({ state: "unconfigured" }),
+  quota: z.object({
+    status: z.string().default("not_enabled"),
+    reason: z.string().default(""),
+  }).loose().default({ status: "not_enabled", reason: "" }),
+}).loose();
+
 const RuntimeHourlyActivitySchema = z.object({
   hour: z.number().default(0),
   count: z.number().default(0),

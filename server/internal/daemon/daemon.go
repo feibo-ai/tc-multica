@@ -19,6 +19,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/internal/usagev2"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
@@ -114,12 +115,13 @@ type Daemon struct {
 	reregisterNextAttempt     map[string]time.Time // workspace_id -> earliest time the next re-register attempt may run
 	reregisterLastCompletedAt map[string]time.Time // workspace_id -> wall-clock at which the last SUCCESSFUL re-register call returned (failures intentionally not stamped — see recordRegisterCompletion)
 
-	cancelFunc    context.CancelFunc // set by Run(); called by triggerRestart
-	rootCtx       context.Context    // set by Run(); used by long-running recoveries that must survive per-runtime ctx cancellation
-	restartBinary string             // non-empty after a successful update; path to the new binary
-	updating      atomic.Bool        // prevents concurrent update attempts
-	activeTasks   atomic.Int64       // number of tasks currently in handleTask; exposed via /health
-	ready         atomic.Bool        // false until preflight completes; gates /health status (starting -> running)
+	cancelFunc         context.CancelFunc // set by Run(); called by triggerRestart
+	rootCtx            context.Context    // set by Run(); used by long-running recoveries that must survive per-runtime ctx cancellation
+	restartBinary      string             // non-empty after a successful update; path to the new binary
+	updating           atomic.Bool        // prevents concurrent update attempts
+	activeTasks        atomic.Int64       // number of tasks currently in handleTask; exposed via /health
+	ready              atomic.Bool        // false until preflight completes; gates /health status (starting -> running)
+	usagePurgeRecovery atomic.Bool        // durable purge marker keeps startup in recovery-only mode
 
 	// claimMu guards pauseClaims and claimsInFlight. It is held only for the
 	// microseconds it takes to make a decision; ClaimTask itself runs without
@@ -165,6 +167,18 @@ type Daemon struct {
 	// scan→report→commit cycle can be exercised with a deterministic fake
 	// collector instead of the real transcript readers.
 	collectorsFn func() []Collector
+
+	// usageV2 owns the machine-local ACID transcript ledger. The mode map is
+	// also the cutover gate used by the legacy ambient/task reporters so a
+	// provider never dual-writes v1 and v2 after its immutable handover hour.
+	usageV2Mu    sync.RWMutex
+	usageV2      *usageV2Pipeline
+	usageV2Modes map[string]usageV2Mode
+	// usageAccountingMu serializes the legacy collector watermark with task
+	// protocol pinning at the immutable handover boundary. Without this lock a
+	// task starting just after U can race the next ambient tick and be assigned
+	// to legacy while the collector is about to finalize that same interval.
+	usageAccountingMu sync.Mutex
 }
 
 // New creates a new Daemon instance.
@@ -195,11 +209,17 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		runtimeGoneInflight:       make(map[string]struct{}),
 		reregisterNextAttempt:     make(map[string]time.Time),
 		reregisterLastCompletedAt: make(map[string]time.Time),
+		usageV2Modes:              make(map[string]usageV2Mode),
 		cancelPollInterval:        5 * time.Second,
 	}
 	d.runner = taskRunnerFunc(d.runTask)
 	d.runUpdateFn = d.runUpdate
 	d.collectorsFn = d.defaultAmbientCollectors
+	// Direct unit tests and callers that never start the capability loop retain
+	// the historical v1 behavior. Run resets these to unknown before launching
+	// either collector, closing the real daemon's dual-write race.
+	d.usageV2Modes[usagev2.ProviderClaude] = usageV2Mode{known: true}
+	d.usageV2Modes[usagev2.ProviderCodex] = usageV2Mode{known: true}
 	return d
 }
 
@@ -662,6 +682,21 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	// Deregister runtimes on shutdown (uses a fresh context since ctx will be cancelled).
 	defer d.deregisterRuntimes()
+	d.pauseUsageCollectionForCapabilityCheck()
+	usagePurgePipeline, err := d.openUsagePurgeRecoveryPipeline(ctx)
+	if err != nil {
+		cancel()
+		return fmt.Errorf("open pending usage purge recovery: %w", err)
+	}
+	if usagePurgePipeline != nil {
+		d.installUsagePurgeRecovery(usagePurgePipeline)
+		defer usagePurgePipeline.Close()
+		defer d.setUsageV2Pipeline(nil)
+		d.ready.Store(true)
+		d.logger.Warn("usage-v2: pending secure purge; daemon is recovery-only until purge completes")
+		<-ctx.Done()
+		return ctx.Err()
+	}
 
 	// Start workspace sync loop to discover newly created workspaces.
 	go d.workspaceSyncLoop(ctx)
@@ -672,6 +707,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	go d.gcLoop(ctx)
 	go d.autoUpdateLoop(ctx)
 	go d.skillSyncLoop(ctx)
+	go d.usageV2Loop(ctx)
 	go d.ambientUsageLoop(ctx)
 	go d.tokenRenewalLoop(ctx)
 
@@ -2052,6 +2088,18 @@ func (d *Daemon) runRuntimePoller(
 		if pollerCtx.Err() != nil {
 			return
 		}
+		// Accounting readiness is a provider-scoped pre-claim gate. Keep the
+		// task queued on the server while capability discovery is unresolved or
+		// this provider is draining toward U; importantly this happens before an
+		// execution slot, ClaimTask, activeTasks, or local-directory state exists.
+		provider, ok := d.runtimeProvider(rid)
+		if !ok || provider == "" {
+			d.logger.Warn("poll: runtime provider unavailable; stopping fail closed", "runtime_id", rid)
+			return
+		}
+		if err := d.waitForUsageAccountingClaimGate(pollerCtx, provider); err != nil {
+			return
+		}
 
 		// Acquire an execution slot before claiming. If at capacity, sleep
 		// without claiming so we don't push a task into `dispatched` and
@@ -2130,6 +2178,13 @@ func (d *Daemon) runRuntimePoller(
 		}(*task, slot)
 		// Loop immediately: more tasks may already be queued for this runtime.
 	}
+}
+
+func (d *Daemon) runtimeProvider(runtimeID string) (string, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	runtime, ok := d.runtimeIndex[runtimeID]
+	return runtime.Provider, ok
 }
 
 func runtimePollOffset(runtimeID string, interval time.Duration) time.Duration {
@@ -2305,19 +2360,10 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 		}
 		return
 	}
-
-	_ = d.client.ReportProgress(ctx, task.ID, fmt.Sprintf("Launching %s", provider), 1, 2)
-
-	// Create a cancellable context so we can interrupt the running agent
-	// when the server signals the task should stop — either the task reached
-	// a terminal state (completed/failed/cancelled) or the task row is
-	// deleted (404).
+	// Start cancellation polling before the final post-claim accounting check,
+	// so a server-side terminal transition still prevents provider launch.
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
-
-	// Poll interval is d.cancelPollInterval (5s in production, reduced in tests
-	// via direct field override). Guard against zero so a misconfigured daemon
-	// doesn't panic time.NewTicker.
 	pollInterval := d.cancelPollInterval
 	if pollInterval == 0 {
 		pollInterval = 5 * time.Second
@@ -2331,14 +2377,43 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 		}
 	}()
 
+	// The poller has already completed any startup/U wait before ClaimTask.
+	// Revalidate immediately and capture the v2 baseline before provider launch.
+	usageProtocol, usageProtocolErr := d.prepareTaskUsage(runCtx, task, provider)
+	if usageProtocolErr != nil {
+		select {
+		case <-cancelledByPoll:
+			taskLog.Info("task cancelled during usage accounting preparation")
+			return
+		default:
+		}
+		taskLog.Error("usage accounting preparation failed", "error", usageProtocolErr)
+		message := fmt.Sprintf("usage accounting preparation failed: %s", usageProtocolErr.Error())
+		failCtx := ctx
+		failCancel := func() {}
+		if ctx.Err() != nil {
+			failCtx, failCancel = context.WithTimeout(context.Background(), 5*time.Second)
+		}
+		defer failCancel()
+		if failErr := d.client.FailTask(failCtx, task.ID, message, "", "", taskfailure.Classify(message).String()); failErr != nil {
+			taskLog.Error("fail task after usage accounting error", "error", failErr)
+		}
+		return
+	}
+
+	_ = d.client.ReportProgress(ctx, task.ID, fmt.Sprintf("Launching %s", provider), 1, 2)
+
 	result, err := d.runner.run(runCtx, task, provider, slot, taskLog)
+	if usageProtocol.captureV2 {
+		d.finishUsageV2Task(ctx, task, provider, result.SessionID, result.Usage)
+	}
 
 	// Report usage before any early return — the agent accumulates tokens
 	// whether the task completes, errors, or is cancelled mid-run by the poll
 	// goroutine. Both claude.go and codex.go populate result.Usage even when
 	// runCtx is cancelled, so dropping this on the cancelled path silently
 	// under-reports billing.
-	if len(result.Usage) > 0 {
+	if len(result.Usage) > 0 && usageProtocol.reportLegacy {
 		if usageErr := d.client.ReportTaskUsage(ctx, task.ID, result.Usage); usageErr != nil {
 			taskLog.Warn("report task usage failed", "error", usageErr)
 		}

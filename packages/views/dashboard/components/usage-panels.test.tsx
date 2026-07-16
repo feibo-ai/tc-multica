@@ -39,6 +39,7 @@ vi.mock("@multica/core/runtimes/custom-pricing-store", () => {
 });
 
 import { UserUsagePanel, AgentUsagePanel } from "./dashboard-page";
+import type { RecordedUsageRow } from "@multica/core/types";
 
 // Heatmap keys: [..., "ambient-daily" | "agent-daily", id, days, tz]. Return the
 // id (the element right after the tag) of the most recent matching key.
@@ -60,6 +61,31 @@ const MEMBERS = [
   { user_id: "u-2", name: "Bob" },
 ];
 
+function recordedUsageRow(
+  overrides: Partial<RecordedUsageRow>,
+): RecordedUsageRow {
+  return {
+    date: "2026-07-15",
+    runtime_id: "runtime-1",
+    owner_id: "",
+    agent_id: "",
+    provider: "claude",
+    source_kind: "ambient",
+    model: "unknown",
+    accounting_generation: "legacy_v1",
+    confidence: "legacy_unverified",
+    coverage: "legacy_unverified",
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    reasoning_tokens: 0,
+    event_count: 1,
+    task_count: 0,
+    ...overrides,
+  };
+}
+
 describe("UserUsagePanel", () => {
   beforeEach(() => {
     queryKeys.length = 0;
@@ -68,7 +94,13 @@ describe("UserUsagePanel", () => {
 
   it("renders the ambient leaderboard including an unattributed row", () => {
     renderWithI18n(
-      <UserUsagePanel wsId="ws-1" viewTZ="UTC" rows={AMBIENT_ROWS} members={MEMBERS} />,
+      <UserUsagePanel
+        wsId="ws-1"
+        viewTZ="UTC"
+        rows={AMBIENT_ROWS}
+        recordedRows={[]}
+        members={MEMBERS}
+      />,
     );
     expect(screen.getByText("Bob")).toBeTruthy();
     expect(screen.getByText("Alice")).toBeTruthy();
@@ -77,14 +109,26 @@ describe("UserUsagePanel", () => {
 
   it("defaults the heatmap to the top spender (Bob = u-2)", () => {
     renderWithI18n(
-      <UserUsagePanel wsId="ws-1" viewTZ="UTC" rows={AMBIENT_ROWS} members={MEMBERS} />,
+      <UserUsagePanel
+        wsId="ws-1"
+        viewTZ="UTC"
+        rows={AMBIENT_ROWS}
+        recordedRows={[]}
+        members={MEMBERS}
+      />,
     );
     expect(lastSelectedId("ambient-daily")).toBe("u-2");
   });
 
   it("re-fires the heatmap with owner_id \"\" when the unattributed row is clicked", () => {
     renderWithI18n(
-      <UserUsagePanel wsId="ws-1" viewTZ="UTC" rows={AMBIENT_ROWS} members={MEMBERS} />,
+      <UserUsagePanel
+        wsId="ws-1"
+        viewTZ="UTC"
+        rows={AMBIENT_ROWS}
+        recordedRows={[]}
+        members={MEMBERS}
+      />,
     );
     fireEvent.click(screen.getByText("Unattributed"));
     // "" is a real selection (the !!-guard dead-end): the query must run for it.
@@ -93,7 +137,13 @@ describe("UserUsagePanel", () => {
 
   it("shows the empty state and the heatmap hint when there are no rows", () => {
     renderWithI18n(
-      <UserUsagePanel wsId="ws-1" viewTZ="UTC" rows={[]} members={MEMBERS} />,
+      <UserUsagePanel
+        wsId="ws-1"
+        viewTZ="UTC"
+        rows={[]}
+        recordedRows={[]}
+        members={MEMBERS}
+      />,
     );
     // Empty list → no_data on the left, and the heatmap shows its select hint
     // (effective owner is null → the daily query stays disabled).
@@ -103,20 +153,57 @@ describe("UserUsagePanel", () => {
     ).toBeTruthy();
   });
 
+  it("still exposes ambient recorded dimensions when the legacy list is empty", () => {
+    renderWithI18n(
+      <UserUsagePanel
+        wsId="ws-1"
+        viewTZ="UTC"
+        rows={[]}
+        recordedRows={[
+          recordedUsageRow({
+            owner_id: "u-shadow",
+            provider: "codex",
+            model: "shadow-user-model",
+            accounting_generation: "shadow-v2",
+          }),
+        ]}
+        members={MEMBERS}
+      />,
+    );
+
+    expect(screen.getByText("shadow-user-model")).toBeTruthy();
+    expect(screen.getByText("shadow-v2")).toBeTruthy();
+  });
+
   it("renders a per-tool breakdown for the selected owner, summing to 100%", () => {
-    // u-mix is the top spender (claude-opus 1M ≈ $5 + gpt-5.5 1M ≈ $5 = ~$10),
-    // so it's the default selection. Equal token volume across the two
-    // families → Claude Code 50% / Codex 50%.
+    // u-mix is the top spender, so it's the default selection. Recorded rows
+    // deliberately use misleading model names: the split must follow the
+    // explicit provider dimension, not infer the tool from a model prefix.
     const rows = [
       { owner_id: "u-mix", model: "claude-opus-4-7", input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
       { owner_id: "u-mix", model: "gpt-5.5", input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
       { owner_id: "u-1", model: "claude-haiku-4-5", input_tokens: 1000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+    ];
+    const recordedRows = [
+      recordedUsageRow({
+        owner_id: "u-mix",
+        provider: "claude",
+        model: "gpt-looking-model",
+        input_tokens: 1_000_000,
+      }),
+      recordedUsageRow({
+        owner_id: "u-mix",
+        provider: "codex",
+        model: "claude-looking-model",
+        input_tokens: 1_000_000,
+      }),
     ];
     renderWithI18n(
       <UserUsagePanel
         wsId="ws-1"
         viewTZ="UTC"
         rows={rows}
+        recordedRows={recordedRows}
         members={[{ user_id: "u-mix", name: "Mix" }, { user_id: "u-1", name: "Alice" }]}
       />,
     );
@@ -126,6 +213,9 @@ describe("UserUsagePanel", () => {
     // … and the two 50% cells appear (one per tool, summing to 100).
     const pcts = screen.getAllByText("50%");
     expect(pcts).toHaveLength(2);
+    expect(screen.getByText("gpt-looking-model")).toBeTruthy();
+    expect(screen.getAllByText("legacy_v1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("legacy_unverified").length).toBeGreaterThan(0);
     // A model family the owner didn't use must not show up.
     expect(screen.queryByText("Other")).toBeNull();
   });
@@ -134,11 +224,19 @@ describe("UserUsagePanel", () => {
     const rows = [
       { owner_id: "u-solo", model: "claude-opus-4-7", input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
     ];
+    const recordedRows = [
+      recordedUsageRow({
+        owner_id: "u-solo",
+        provider: "claude",
+        input_tokens: 1_000_000,
+      }),
+    ];
     renderWithI18n(
       <UserUsagePanel
         wsId="ws-1"
         viewTZ="UTC"
         rows={rows}
+        recordedRows={recordedRows}
         members={[{ user_id: "u-solo", name: "Solo" }]}
       />,
     );
@@ -169,6 +267,7 @@ describe("AgentUsagePanel", () => {
         wsId="ws-1"
         viewTZ="UTC"
         rows={AGENT_ROWS}
+        recordedRows={[]}
         agents={AGENTS}
         lessThanMinuteLabel="<1m"
       />,
@@ -183,11 +282,51 @@ describe("AgentUsagePanel", () => {
         wsId="ws-1"
         viewTZ="UTC"
         rows={AGENT_ROWS}
+        recordedRows={[]}
         agents={AGENTS}
         lessThanMinuteLabel="<1m"
       />,
     );
     fireEvent.click(screen.getByText("Agent Two"));
     expect(lastSelectedId("agent-daily")).toBe("a-2");
+  });
+
+  it("shows all recorded dimensions for the selected task agent", () => {
+    const recordedRows = [
+      recordedUsageRow({
+        agent_id: "a-1",
+        source_kind: "task",
+        provider: "codex",
+        model: "claude-looking-task-model",
+        accounting_generation: "v2-generation-7",
+        confidence: "exact",
+        coverage: "complete",
+        input_tokens: 150,
+      }),
+      recordedUsageRow({
+        agent_id: "a-1",
+        source_kind: "ambient",
+        provider: "claude",
+        model: "ambient-model-must-not-render",
+      }),
+    ];
+    renderWithI18n(
+      <AgentUsagePanel
+        wsId="ws-1"
+        viewTZ="UTC"
+        rows={[]}
+        recordedRows={recordedRows}
+        agents={AGENTS}
+        lessThanMinuteLabel="<1m"
+      />,
+    );
+
+    expect(screen.getByText("codex")).toBeTruthy();
+    expect(screen.getByText("task")).toBeTruthy();
+    expect(screen.getByText("claude-looking-task-model")).toBeTruthy();
+    expect(screen.getByText("v2-generation-7")).toBeTruthy();
+    expect(screen.getByText("exact")).toBeTruthy();
+    expect(screen.getByText("complete")).toBeTruthy();
+    expect(screen.queryByText("ambient-model-must-not-render")).toBeNull();
   });
 });

@@ -70,6 +70,15 @@ var daemonDiskUsageCmd = &cobra.Command{
 	RunE: runDaemonDiskUsage,
 }
 
+var daemonUsagePurgeCmd = &cobra.Command{
+	Use:   "usage-purge",
+	Short: "Securely delete the machine-local usage ledger",
+	Long: "Revoke every registered usage generation on the server, securely delete the local usage ledger, " +
+		"outbox and installation secret, then stop the daemon. The running daemon and server must both be reachable; " +
+		"the command fails closed without deleting local data if remote revocation cannot be confirmed.",
+	RunE: runDaemonUsagePurge,
+}
+
 func init() {
 	f := daemonStartCmd.Flags()
 	f.Bool("foreground", false, "Run in the foreground instead of background")
@@ -110,12 +119,16 @@ func init() {
 	df.String("output", "table", "Output format: table or json")
 	df.String("workspaces-root", "", "Override the workspaces root path (default: same as the daemon)")
 
+	dae := daemonUsagePurgeCmd.Flags()
+	dae.String("confirm", "", "Required: type PURGE to confirm irreversible usage deletion")
+
 	daemonCmd.AddCommand(daemonStartCmd)
 	daemonCmd.AddCommand(daemonStopCmd)
 	daemonCmd.AddCommand(daemonRestartCmd)
 	daemonCmd.AddCommand(daemonStatusCmd)
 	daemonCmd.AddCommand(daemonLogsCmd)
 	daemonCmd.AddCommand(daemonDiskUsageCmd)
+	daemonCmd.AddCommand(daemonUsagePurgeCmd)
 }
 
 // daemonDirForProfile returns the state directory for the given profile.
@@ -568,6 +581,81 @@ func requestDaemonShutdown(healthPort int) error {
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+type daemonUsagePurgeResponse struct {
+	Status             string `json:"status"`
+	RevokedGenerations int    `json:"revoked_generations"`
+}
+
+func runDaemonUsagePurge(cmd *cobra.Command, _ []string) error {
+	confirmation, _ := cmd.Flags().GetString("confirm")
+	if confirmation != "PURGE" {
+		return errors.New("usage purge is irreversible; pass --confirm PURGE to continue")
+	}
+
+	profile := resolveProfile(cmd)
+	healthPort := healthPortForProfile(profile)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	health := checkDaemonHealthOnPort(ctx, healthPort)
+	cancel()
+	if !daemonAlive(health) {
+		return errors.New("daemon must be running; refusing to delete usage data offline")
+	}
+	if status, _ := health["status"].(string); status != "running" {
+		return fmt.Errorf("daemon is %s; wait until it is running before purging usage data", status)
+	}
+
+	result, err := requestDaemonUsagePurge(healthPort)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Usage data purged after revoking %d generation(s). Stopping daemon...\n", result.RevokedGenerations)
+
+	// A successful purge response commits the daemon to shutdown. Wait until
+	// the listener is gone so a caller cannot immediately restart into the
+	// half-open tail of the old process.
+	for i := 0; i < 20; i++ {
+		time.Sleep(250 * time.Millisecond)
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), time.Second)
+		alive := daemonAlive(checkDaemonHealthOnPort(waitCtx, healthPort))
+		waitCancel()
+		if !alive {
+			_ = os.Remove(daemonPIDPathForProfile(profile))
+			fmt.Fprintln(os.Stderr, "Daemon stopped.")
+			return nil
+		}
+	}
+	return errors.New("usage data was purged, but the daemon is still stopping")
+}
+
+func requestDaemonUsagePurge(healthPort int) (daemonUsagePurgeResponse, error) {
+	var result daemonUsagePurgeResponse
+	body := strings.NewReader(`{"confirmation":"PURGE"}`)
+	url := fmt.Sprintf("http://127.0.0.1:%d/usage-v2/purge", healthPort)
+	req, err := http.NewRequest(http.MethodPost, url, body)
+	if err != nil {
+		return result, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Multica-Usage-Purge", "PURGE")
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return result, fmt.Errorf("request daemon usage purge: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return result, fmt.Errorf("daemon usage purge failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return result, fmt.Errorf("decode daemon usage purge response: %w", err)
+	}
+	if result.Status != "purged" {
+		return result, fmt.Errorf("daemon returned unexpected usage purge status %q", result.Status)
+	}
+	return result, nil
 }
 
 // --- daemon status ---

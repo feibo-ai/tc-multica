@@ -22,6 +22,7 @@ import (
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/service"
+	"github.com/multica-ai/multica/server/internal/usageingest"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -444,10 +445,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 	repoResp := workspaceReposResponse(req.WorkspaceID, ws.Repos, ws.Settings)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"runtimes":      resp,
-		"repos":         repoResp.Repos,
-		"repos_version": repoResp.ReposVersion,
-		"settings":      repoResp.Settings,
+		"runtimes":              resp,
+		"repos":                 repoResp.Repos,
+		"repos_version":         repoResp.ReposVersion,
+		"settings":              repoResp.Settings,
+		"usage_ingest_versions": usageingest.SupportedVersions(),
 	})
 }
 

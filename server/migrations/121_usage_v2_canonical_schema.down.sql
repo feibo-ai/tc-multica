@@ -1,0 +1,34 @@
+DROP TRIGGER IF EXISTS trg_usage_v2_claim_revision_guard ON usage_event_claim;
+DROP FUNCTION IF EXISTS usage_v2_guard_claim_revision();
+DROP TRIGGER IF EXISTS trg_usage_v2_resolution_seq_guard ON usage_event_resolution;
+DROP FUNCTION IF EXISTS usage_v2_guard_resolution_seq();
+DROP TRIGGER IF EXISTS trg_usage_v2_event_revision_guard ON usage_event;
+DROP FUNCTION IF EXISTS usage_v2_guard_event_revision();
+DROP TRIGGER IF EXISTS trg_usage_v2_event_tombstone_record ON usage_event;
+DROP FUNCTION IF EXISTS usage_v2_record_event_tombstone();
+DROP TRIGGER IF EXISTS trg_usage_v2_generation_state_guard ON usage_generation;
+DROP FUNCTION IF EXISTS usage_v2_guard_generation_state();
+DROP TRIGGER IF EXISTS trg_usage_v2_source_state_guard ON usage_source_instance;
+DROP FUNCTION IF EXISTS usage_v2_guard_source_state();
+DROP TRIGGER IF EXISTS trg_usage_v2_scope_handover_guard ON usage_accounting_scope;
+DROP FUNCTION IF EXISTS usage_v2_guard_handover();
+
+DROP TRIGGER IF EXISTS trg_usage_v2_accounting_generation_member_guard ON usage_accounting_generation_member;
+DROP FUNCTION IF EXISTS usage_v2_guard_accounting_generation_member();
+DROP TRIGGER IF EXISTS trg_usage_v2_accounting_generation_state_guard ON usage_accounting_generation;
+DROP FUNCTION IF EXISTS usage_v2_guard_accounting_generation_state();
+
+DROP TABLE IF EXISTS usage_claim_transfer_audit;
+DROP TABLE IF EXISTS usage_event_claim_conflict;
+DROP TABLE IF EXISTS usage_event_claim;
+DROP TABLE IF EXISTS usage_task_capture;
+DROP TABLE IF EXISTS usage_event_revision_conflict;
+DROP TABLE IF EXISTS usage_event_resolution;
+DROP TABLE IF EXISTS usage_event_tombstone;
+DROP TABLE IF EXISTS usage_event;
+DROP TABLE IF EXISTS usage_generation_revocation;
+DROP TABLE IF EXISTS usage_accounting_generation_member;
+DROP TABLE IF EXISTS usage_accounting_generation;
+DROP TABLE IF EXISTS usage_generation;
+DROP TABLE IF EXISTS usage_source_instance;
+DROP TABLE IF EXISTS usage_accounting_scope;

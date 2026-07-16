@@ -1,0 +1,32 @@
+{
+  "taxonomy_version": 2,
+  "claude": {
+    "streaming_fork.jsonl": {
+      "event_count": 2,
+      "models": {
+        "claude-opus-4-7": {"input_uncached": 10, "cache_read": 0, "cache_write": 0, "output": 9, "reasoning": 0},
+        "claude-sonnet-4-6": {"input_uncached": 7, "cache_read": 3, "cache_write": 4, "output": 2, "reasoning": 0}
+      }
+    },
+    "payload_conflict.jsonl": {"event_count": 1, "state": "conflict"}
+  },
+  "codex": {
+    "model_epochs_aba.jsonl": {
+      "event_count": 3,
+      "models": {
+        "gpt-a": {"input_uncached": 115, "cache_read": 25, "cache_write": 0, "output": 60, "reasoning": 15},
+        "gpt-b": {"input_uncached": 50, "cache_read": 10, "cache_write": 0, "output": 30, "reasoning": 10}
+      }
+    },
+    "counter_reset.jsonl": {"pending_reset_events": 1, "post_reset": {"input_uncached": 17, "cache_read": 3, "output": 5, "reasoning": 1}},
+    "inherited_parent.jsonl+inherited_child.jsonl": {"event_count": 2, "replayed_checkpoint_events": 0},
+    "concurrent_child_a.jsonl+concurrent_child_b.jsonl": {"event_count": 2, "logical_owner_count": 2},
+    "active+archive:model_epochs_aba.jsonl": {"event_count": 3, "occurrences_per_event": 2},
+    "missing_token_count.jsonl": {"gap": "codex_missing_token_count"},
+    "invalid_cache.jsonl": {"state": "conflict", "reason": "codex_cache_exceeds_input"},
+    "invalid_reasoning.jsonl": {"state": "conflict", "reason": "codex_reasoning_exceeds_output"},
+    "same_timestamp.jsonl": {"ordinals": [0, 1]},
+    "info_model_fallback.jsonl": {"model": "gpt-fallback", "model_epoch": 1},
+    "missing_model.jsonl": {"model": "unknown", "state": "pending", "reason": "codex_missing_model"}
+  }
+}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/cli"
@@ -110,29 +109,32 @@ func (d *Daemon) saveCollectorStore(store collectorStore) {
 	}
 }
 
-// selectAmbientRuntime picks the runtime ambient usage from `source` is
-// attributed to. Transcripts are machine-global but the endpoint is per-runtime,
-// so we attribute to a runtime of the matching provider that this daemon
-// manages, chosen deterministically by id.
-//
-// v1 LIMITATION (N4): if this daemon serves runtimes of one provider across
-// multiple workspaces, ALL machine-global ambient usage lands on the single
-// runtime chosen here. Cross-workspace machine-global attribution is explicitly
-// out of v1 scope. Returns "" when no matching runtime is registered yet.
+// selectAmbientRuntime applies the same explicit-or-single-workspace rule as
+// v2 even when an old server only supports the legacy endpoint. Ambiguity must
+// pause collection instead of silently choosing the lexicographically smallest
+// runtime and leaking machine-global usage into an unrelated workspace.
 func (d *Daemon) selectAmbientRuntime(source string) string {
+	if runtimeID, _, _, err := d.usageV2Runtime(source); err == nil {
+		return runtimeID
+	}
+	// Unit fixtures predating workspaceState populate runtimeIndex directly.
+	// Preserve that isolated single-runtime shape without weakening production
+	// ambiguity handling (real registered runtimes always belong to workspaces).
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ids := make([]string, 0, len(d.runtimeIndex))
-	for id, rt := range d.runtimeIndex {
-		if rt.Provider == source {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
+	if len(d.workspaces) != 0 {
 		return ""
 	}
-	sort.Strings(ids)
-	return ids[0]
+	var only string
+	for id, rt := range d.runtimeIndex {
+		if rt.Provider == source {
+			if only != "" {
+				return ""
+			}
+			only = id
+		}
+	}
+	return only
 }
 
 // ambientUsageLoop periodically scans local CLI transcripts for token usage
@@ -167,10 +169,30 @@ func (d *Daemon) ambientUsageLoop(ctx context.Context) {
 // committed only after a successful upload, so a transient post failure is
 // retried from the same watermark next tick (lossless, best-effort).
 func (d *Daemon) runAmbientUsage(ctx context.Context) {
+	d.usageAccountingMu.Lock()
+	defer d.usageAccountingMu.Unlock()
+	d.runAmbientUsageLocked(ctx, "")
+}
+
+// runAmbientUsageLocked performs a scan while usageAccountingMu is held. When
+// onlyProvider is non-empty it is the synchronous final legacy flush used by a
+// task that starts at or after U; unrelated provider watermarks are untouched.
+func (d *Daemon) runAmbientUsageLocked(ctx context.Context, onlyProvider string) {
 	store := d.loadCollectorStore()
 	changed := false
 
+collectorLoop:
 	for _, c := range d.collectorsFn() {
+		if onlyProvider != "" && c.Source() != onlyProvider {
+			continue
+		}
+		if !d.shouldCollectLegacyUsage(c.Source()) {
+			// Capability is either still unknown or this provider has crossed
+			// its v2 handover. Do not advance the v1 watermark in either case:
+			// an old server can resume legacy collection without a gap, while a
+			// v2 server never receives both representations of the same hour.
+			continue
+		}
 		target := d.selectAmbientRuntime(c.Source())
 		if target == "" {
 			// Nothing to attribute to yet — skip without advancing the
@@ -184,21 +206,51 @@ func (d *Daemon) runAmbientUsage(ctx context.Context) {
 			continue
 		}
 
-		if len(entries) > 0 {
-			if err := d.client.ReportRuntimeUsage(ctx, target, entries); err != nil {
+		uploadEntries := entries
+		if cutoff, ok := d.legacyUsageHandoverCutoff(c.Source(), time.Now().UTC()); ok {
+			uploadEntries = make([]AmbientUsageEntry, 0, len(entries))
+			for _, entry := range entries {
+				eventAt, err := time.Parse(time.RFC3339Nano, entry.EventAt)
+				if err != nil {
+					d.logger.Warn("ambient-usage: invalid event time during handover", "source", c.Source(), "error", err)
+					continue collectorLoop
+				}
+				if eventAt.UTC().Before(cutoff) {
+					uploadEntries = append(uploadEntries, entry)
+				}
+			}
+		}
+
+		if len(uploadEntries) > 0 {
+			if err := d.client.ReportRuntimeUsage(ctx, target, uploadEntries); err != nil {
 				d.logger.Warn("ambient-usage: report failed",
-					"source", c.Source(), "runtime_id", target, "count", len(entries), "error", err)
+					"source", c.Source(), "runtime_id", target, "count", len(uploadEntries), "error", err)
 				continue // do not commit; retry from the same watermark next tick
 			}
 			d.logger.Info("ambient-usage: reported",
-				"source", c.Source(), "runtime_id", target, "count", len(entries))
+				"source", c.Source(), "runtime_id", target, "count", len(uploadEntries))
 		}
 
 		store.Collectors[c.Source()] = next
 		changed = true
+		// The first successful legacy scan at/after U is the final flush for
+		// the half-open legacy interval. Only after it succeeds may the v2
+		// pipeline start, which closes the sub-minute gap between the last
+		// pre-U ticker and the exact handover boundary.
+		d.markLegacyUsageFinalized(c.Source(), time.Now().UTC())
 	}
 
 	if changed {
 		d.saveCollectorStore(store)
 	}
+}
+
+func (d *Daemon) legacyUsageHandoverCutoff(provider string, now time.Time) (time.Time, bool) {
+	d.usageV2Mu.RLock()
+	mode := d.usageV2Modes[provider]
+	d.usageV2Mu.RUnlock()
+	if !mode.known || !mode.supported || mode.handoverAt.IsZero() || now.Before(mode.handoverAt) {
+		return time.Time{}, false
+	}
+	return mode.handoverAt, true
 }

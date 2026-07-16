@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/analytics"
+	"github.com/multica-ai/multica/server/internal/usageingest"
 )
 
 type AppConfig struct {
@@ -25,8 +26,9 @@ type AppConfig struct {
 	// Public daemon setup config consumed by the web app at runtime so
 	// self-hosted instances can show `multica setup self-host` commands
 	// with the operator's own domains instead of Multica Cloud defaults.
-	DaemonServerURL string `json:"daemon_server_url,omitempty"`
-	DaemonAppURL    string `json:"daemon_app_url,omitempty"`
+	DaemonServerURL     string   `json:"daemon_server_url,omitempty"`
+	DaemonAppURL        string   `json:"daemon_app_url,omitempty"`
+	UsageIngestVersions []string `json:"usage_ingest_versions"`
 
 	// PostHog public config for the frontend. The key is the same Project
 	// API Key the backend uses; returning it here (instead of baking it
@@ -47,6 +49,7 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		AllowSignup:               os.Getenv("ALLOW_SIGNUP") != "false",
 		GoogleClientID:            os.Getenv("GOOGLE_CLIENT_ID"),
 		WorkspaceCreationDisabled: os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
+		UsageIngestVersions:       usageingest.SupportedVersions(),
 	}
 	if h.Storage != nil {
 		config.CdnDomain = h.Storage.CdnDomain()

@@ -22,6 +22,7 @@ import {
   RuntimeUsageByAgentListSchema,
   RuntimeUsageByHourListSchema,
   RuntimeUsageListSchema,
+  RecordedUsageResponseSchema,
   SquadListSchema,
   SquadSchema,
   UserSchema,
@@ -400,6 +401,56 @@ describe("dashboard + runtime usage schema drift", () => {
       { date: "2026-05-19", region: "us-east" },
     ]);
     expect((parsed[0] as Record<string, unknown>).region).toBe("us-east");
+  });
+});
+
+describe("RecordedUsageResponseSchema", () => {
+  it("defaults missing nested fields without throwing", () => {
+    const parsed = RecordedUsageResponseSchema.parse({
+      rows: [{ provider: "codex", model: "gpt-5.4" }],
+    });
+    expect(parsed.rows[0]?.source_kind).toBe("");
+    expect(parsed.rows[0]?.input_tokens).toBe(0);
+    expect(parsed.health.state).toBe("unconfigured");
+    expect(parsed.quota.status).toBe("not_enabled");
+  });
+
+  it("rejects a non-object boundary payload", () => {
+    expect(RecordedUsageResponseSchema.safeParse(null).success).toBe(false);
+  });
+
+  it("preserves every accounting dimension and health state", () => {
+    const parsed = RecordedUsageResponseSchema.parse({
+      schema_version: 2,
+      rows: [
+        {
+          provider: "codex",
+          source_kind: "task",
+          model: "claude-looking-model",
+          accounting_generation: "v2-generation-4",
+          confidence: "exact",
+          coverage: "complete",
+        },
+      ],
+      health: {
+        state: "partial",
+        coverage_watermark: "2026-07-15T09:00:00Z",
+        updated_at: "2026-07-15T09:05:00Z",
+      },
+      quota: { status: "not_enabled", reason: "planned" },
+    });
+
+    expect(parsed.rows[0]).toMatchObject({
+      provider: "codex",
+      source_kind: "task",
+      model: "claude-looking-model",
+      accounting_generation: "v2-generation-4",
+      confidence: "exact",
+      coverage: "complete",
+    });
+    expect(parsed.health.state).toBe("partial");
+    expect(parsed.health.coverage_watermark).toBe("2026-07-15T09:00:00Z");
+    expect(parsed.quota.status).toBe("not_enabled");
   });
 });
 

@@ -40,6 +40,10 @@ var autoUpdateInitialDelay = 2 * time.Minute
 // Each tick is silent on the happy path of "already on latest" so the log
 // stays uncluttered for users who run the daemon for weeks at a time.
 func (d *Daemon) autoUpdateLoop(ctx context.Context) {
+	if d.usagePurgeRecovery.Load() {
+		d.logger.Info("auto-update: disabled during usage purge recovery")
+		return
+	}
 	if !d.cfg.AutoUpdateEnabled {
 		d.logger.Info("auto-update: disabled")
 		return
@@ -89,7 +93,7 @@ func (d *Daemon) autoUpdateLoop(ctx context.Context) {
 // fails today will be retried at the next tick, and we don't want a transient
 // network blip to escalate to a process-level shutdown.
 func (d *Daemon) tryAutoUpdate(ctx context.Context) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || d.usagePurgeRecovery.Load() {
 		return
 	}
 	// Don't race the server-triggered update path. If a manual update from

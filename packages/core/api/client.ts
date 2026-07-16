@@ -43,6 +43,7 @@ import type {
   CreatePersonalAccessTokenRequest,
   CreatePersonalAccessTokenResponse,
   RuntimeUsage,
+  RecordedUsageResponse,
   IssueUsageSummary,
   RuntimeHourlyActivity,
   RuntimeUsageByAgent,
@@ -185,6 +186,7 @@ import {
   RuntimeUsageByAgentListSchema,
   RuntimeUsageByHourListSchema,
   RuntimeUsageListSchema,
+  RecordedUsageResponseSchema,
   SquadSchema,
   SquadListSchema,
   SquadMemberStatusListResponseSchema,
@@ -1175,6 +1177,29 @@ export class ApiClient {
     });
   }
 
+  async getRuntimeRecordedUsage(
+    runtimeId: string,
+    params?: { days?: number; tz?: string },
+  ): Promise<RecordedUsageResponse> {
+    const search = new URLSearchParams();
+    if (params?.days) search.set("days", String(params.days));
+    if (params?.tz) search.set("tz", params.tz);
+    const raw = await this.fetch<unknown>(
+      `/api/runtimes/${runtimeId}/usage/recorded?${search}`,
+    );
+    return parseWithFallback<RecordedUsageResponse>(
+      raw,
+      RecordedUsageResponseSchema,
+      {
+        schema_version: 2,
+        rows: [],
+        health: { state: "error" },
+        quota: { status: "not_enabled", reason: "" },
+      },
+      { endpoint: "GET /api/runtimes/:id/usage/recorded" },
+    );
+  }
+
   async getRuntimeTaskActivity(
     runtimeId: string,
     params?: { tz?: string },
@@ -1236,6 +1261,29 @@ export class ApiClient {
   // Cost is computed client-side from the model pricing table (same contract
   // as the per-runtime endpoints above).
   // ---------------------------------------------------------------------------
+
+  async getDashboardRecordedUsage(params?: {
+    days?: number;
+    tz?: string;
+  }): Promise<RecordedUsageResponse> {
+    const search = new URLSearchParams();
+    if (params?.days) search.set("days", String(params.days));
+    if (params?.tz) search.set("tz", params.tz);
+    const raw = await this.fetch<unknown>(
+      `/api/dashboard/usage/recorded?${search}`,
+    );
+    return parseWithFallback<RecordedUsageResponse>(
+      raw,
+      RecordedUsageResponseSchema,
+      {
+        schema_version: 2,
+        rows: [],
+        health: { state: "error" },
+        quota: { status: "not_enabled", reason: "" },
+      },
+      { endpoint: "GET /api/dashboard/usage/recorded" },
+    );
+  }
 
   async getDashboardUsageDaily(
     params: { days?: number; project_id?: string | null; tz?: string },

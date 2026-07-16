@@ -476,6 +476,40 @@ export interface RuntimeUsage {
   cache_write_tokens: number;
 }
 
+export interface RecordedUsageRow {
+  date: string;
+  runtime_id: string;
+  owner_id: string;
+  agent_id: string;
+  provider: string;
+  source_kind: string;
+  model: string;
+  accounting_generation: string;
+  confidence: string;
+  coverage: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  event_count: number;
+  task_count: number;
+}
+
+export interface RecordedUsageResponse {
+  schema_version: number;
+  rows: RecordedUsageRow[];
+  health: {
+    state: string;
+    coverage_watermark?: string;
+    updated_at?: string;
+  };
+  quota: {
+    status: string;
+    reason: string;
+  };
+}
+
 export interface RuntimeHourlyActivity {
   hour: number;
   count: number;

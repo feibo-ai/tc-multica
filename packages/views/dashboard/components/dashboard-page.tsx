@@ -22,6 +22,7 @@ import { agentListOptions, memberListOptions } from "@multica/core/workspace/que
 import { projectListOptions } from "@multica/core/projects/queries";
 import {
   dashboardUsageDailyOptions,
+  dashboardRecordedUsageOptions,
   dashboardUsageByAgentOptions,
   dashboardAmbientUsageByPersonOptions,
   dashboardAmbientUsageDailyOptions,
@@ -33,6 +34,10 @@ import { useCustomPricingStore } from "@multica/core/runtimes/custom-pricing-sto
 import { useViewingTimezone } from "../../common/use-viewing-timezone";
 import { PageHeader } from "../../layout/page-header";
 import { KpiCard } from "../../runtimes/components/shared";
+import {
+  RecordedUsageDimensions,
+  RecordedUsageStatus,
+} from "../../runtimes/components/recorded-usage-status";
 import {
   DailyCostChart,
   DailyTokensChart,
@@ -50,7 +55,6 @@ import { ActorAvatar } from "../../common/actor-avatar";
 import {
   addDaysIso,
   aggregateByWeek,
-  classifyModelTool,
   formatTokens,
   todayIso,
 } from "../../runtimes/utils";
@@ -114,6 +118,7 @@ const EMPTY_AMBIENT_BY_PERSON: import("@multica/core/types").DashboardAmbientUsa
 const EMPTY_DAILY_BY_MODEL: import("@multica/core/types").DashboardUsageDailyByModel[] = [];
 const EMPTY_RUNTIME: import("@multica/core/types").DashboardAgentRunTime[] = [];
 const EMPTY_RUNTIME_DAILY: import("@multica/core/types").DashboardRunTimeDaily[] = [];
+const EMPTY_RECORDED: import("@multica/core/types").RecordedUsageRow[] = [];
 
 function fmtMoney(n: number): string {
   if (n >= 100) return `$${n.toFixed(0)}`;
@@ -146,7 +151,7 @@ const TOOL_LABEL_KEY = {
 // single tool reads 100. Percentages are whole numbers and re-balanced so they
 // always total 100 — the largest share absorbs any rounding remainder.
 function computeToolShares(
-  rows: readonly import("@multica/core/types").DashboardAmbientUsageByPerson[],
+  rows: readonly import("@multica/core/types").RecordedUsageRow[],
 ): ToolShare[] {
   const byTool = new Map<ToolKind, number>();
   let total = 0;
@@ -154,7 +159,13 @@ function computeToolShares(
     const tokens =
       r.input_tokens + r.output_tokens + r.cache_read_tokens + r.cache_write_tokens;
     if (tokens === 0) continue;
-    const tool = classifyModelTool(r.model);
+    const provider = r.provider.toLowerCase();
+    const tool: ToolKind =
+      provider === "claude" || provider === "anthropic"
+        ? "claude_code"
+        : provider === "codex" || provider === "openai"
+          ? "codex"
+          : "other";
     byTool.set(tool, (byTool.get(tool) ?? 0) + tokens);
     total += tokens;
   }
@@ -263,6 +274,9 @@ export function DashboardPage() {
   const dailyQuery = useQuery(
     dashboardUsageDailyOptions(wsId, chartFetchDays, projectId, viewTZ),
   );
+  const recordedQuery = useQuery(
+    dashboardRecordedUsageOptions(wsId, chartFetchDays, viewTZ),
+  );
   const byAgentQuery = useQuery(
     dashboardUsageByAgentOptions(wsId, days, projectId, viewTZ),
   );
@@ -286,6 +300,8 @@ export function DashboardPage() {
   const ambientByPersonUsage = ambientByPersonQuery.data ?? EMPTY_AMBIENT_BY_PERSON;
   const runTimeRows = runTimeQuery.data ?? EMPTY_RUNTIME;
   const runTimeDailyRows = runTimeDailyQuery.data ?? EMPTY_RUNTIME_DAILY;
+  const recordedUsage = recordedQuery.data;
+  const recordedRows = recordedUsage?.rows ?? EMPTY_RECORDED;
 
   // Daily-aggregation surfaces (cost/tokens/time/tasks KPIs and the Daily
   // trend chart) re-scope to the user-selected `days` even when we
@@ -312,7 +328,8 @@ export function DashboardPage() {
     byAgentQuery.isLoading ||
     ambientByPersonQuery.isLoading ||
     runTimeQuery.isLoading ||
-    runTimeDailyQuery.isLoading;
+    runTimeDailyQuery.isLoading ||
+    recordedQuery.isLoading;
 
   // Independent rollups, but the empty-state is one decision — only show
   // "no data yet" when ALL came back empty. The ambient per-person feed is in
@@ -325,7 +342,8 @@ export function DashboardPage() {
     byAgentUsage.length === 0 &&
     ambientByPersonUsage.length === 0 &&
     runTimeRows.length === 0 &&
-    runTimeDailyRows.length === 0;
+    runTimeDailyRows.length === 0 &&
+    recordedRows.length === 0;
 
   // Cost / token math — re-derived when usage, days, or pricings change.
   const totals = useMemo(
@@ -428,6 +446,11 @@ export function DashboardPage() {
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-6xl space-y-5 p-6">
           <p className="text-xs text-muted-foreground">{t(($) => $.subtitle)}</p>
+          <RecordedUsageStatus
+            data={recordedUsage}
+            isError={recordedQuery.isError}
+            showDimensions={false}
+          />
 
           {isLoading ? (
             <DashboardSkeleton />
@@ -479,6 +502,7 @@ export function DashboardPage() {
                   flipping the toggle. */}
               <TrendBlock
                 dim={dim}
+                recordedRows={recordedRows}
                 dailyCost={dailyCost}
                 dailyTokens={dailyTokens}
                 dailyTime={dailyTime}
@@ -498,6 +522,7 @@ export function DashboardPage() {
                 wsId={wsId}
                 viewTZ={viewTZ}
                 ambientRows={ambientByPersonUsage}
+                recordedRows={recordedRows}
                 members={members}
                 agentRows={agentRows}
                 agents={agents}
@@ -572,6 +597,7 @@ type DailyMetric = "tokens" | "cost" | "time" | "tasks";
 
 function TrendBlock({
   dim,
+  recordedRows,
   dailyCost,
   dailyTokens,
   dailyTime,
@@ -583,6 +609,7 @@ function TrendBlock({
   lessThanMinuteLabel,
 }: {
   dim: Dim;
+  recordedRows: import("@multica/core/types").RecordedUsageRow[];
   dailyCost: ReturnType<typeof aggregateDailyCost>;
   dailyTokens: ReturnType<typeof aggregateDailyTokens>;
   dailyTime: ReturnType<typeof aggregateDailyTime>;
@@ -691,6 +718,7 @@ function TrendBlock({
           <DailyTasksChart data={dailyTasks} />
         )}
       </div>
+      <RecordedUsageDimensions rows={recordedRows} />
     </div>
   );
 }
@@ -847,14 +875,15 @@ function Leaderboard({
   );
 }
 
-// UsageTabs splits the lower dashboard into 👤 Users (ambient / local-CLI usage
-// by person) and 🤖 Agents (the per-agent task leaderboard) — the clean
+// UsageTabs splits the lower dashboard into Users (ambient / local-CLI usage
+// by person) and Agents (the per-agent task leaderboard) — the clean
 // ambient/task split (plan D2). Each tab pairs a ranked list with a 26-week
 // activity heatmap for the selected row (layout B).
 function UsageTabs({
   wsId,
   viewTZ,
   ambientRows,
+  recordedRows,
   members,
   agentRows,
   agents,
@@ -863,6 +892,7 @@ function UsageTabs({
   wsId: string;
   viewTZ: string;
   ambientRows: import("@multica/core/types").DashboardAmbientUsageByPerson[];
+  recordedRows: import("@multica/core/types").RecordedUsageRow[];
   members: { user_id: string; name: string }[];
   agentRows: AgentDashboardRow[];
   agents: { id: string; name: string }[];
@@ -872,8 +902,8 @@ function UsageTabs({
   return (
     <Tabs defaultValue="users" className="gap-4">
       <TabsList>
-        <TabsTrigger value="users">👤 {t(($) => $.tabs.users)}</TabsTrigger>
-        <TabsTrigger value="agents">🤖 {t(($) => $.tabs.agents)}</TabsTrigger>
+        <TabsTrigger value="users">{t(($) => $.tabs.users)}</TabsTrigger>
+        <TabsTrigger value="agents">{t(($) => $.tabs.agents)}</TabsTrigger>
       </TabsList>
       <TabsContent value="users">
         <p className="mb-2 text-xs text-muted-foreground">{t(($) => $.tabs.users_caption)}</p>
@@ -881,6 +911,7 @@ function UsageTabs({
           wsId={wsId}
           viewTZ={viewTZ}
           rows={ambientRows}
+          recordedRows={recordedRows}
           members={members}
         />
       </TabsContent>
@@ -890,6 +921,7 @@ function UsageTabs({
           wsId={wsId}
           viewTZ={viewTZ}
           rows={agentRows}
+          recordedRows={recordedRows}
           agents={agents}
           lessThanMinuteLabel={lessThanMinuteLabel}
         />
@@ -954,11 +986,13 @@ export function UserUsagePanel({
   wsId,
   viewTZ,
   rows,
+  recordedRows,
   members,
 }: {
   wsId: string;
   viewTZ: string;
   rows: import("@multica/core/types").DashboardAmbientUsageByPerson[];
+  recordedRows: import("@multica/core/types").RecordedUsageRow[];
   members: { user_id: string; name: string }[];
 }) {
   const { t } = useT("usage");
@@ -988,6 +1022,16 @@ export function UserUsagePanel({
     dashboardAmbientUsageDailyOptions(wsId, effectiveOwnerId, viewTZ),
   );
 
+  const selectedRecordedRows = useMemo(
+    () =>
+      recordedRows.filter(
+        (row) =>
+          row.source_kind === "ambient" &&
+          (effectiveOwnerId === null || row.owner_id === effectiveOwnerId),
+      ),
+    [effectiveOwnerId, recordedRows],
+  );
+
   // Tool breakdown for the selected owner — fold that owner's per-(owner,
   // model) rows by tool family and turn the token sums into descending
   // percentages. Same window + token convention as the leaderboard
@@ -995,11 +1039,8 @@ export function UserUsagePanel({
   // breakdown lines up with the row the user clicked. Empty when nothing is
   // selected; a single tool reads 100%.
   const toolBreakdown = useMemo<ToolShare[]>(
-    () =>
-      effectiveOwnerId === null
-        ? []
-        : computeToolShares(rows.filter((r) => r.owner_id === effectiveOwnerId)),
-    [rows, effectiveOwnerId],
+    () => computeToolShares(selectedRecordedRows),
+    [selectedRecordedRows],
   );
 
   return (
@@ -1075,29 +1116,34 @@ export function UserUsagePanel({
         isLoading={heatmapQuery.isLoading}
         viewTZ={viewTZ}
         extra={
-          effectiveOwnerId !== null && toolBreakdown.length > 0 ? (
-            // Real tool breakdown — the selected owner's ambient tokens folded
-            // by model family (Claude Code / Codex / Other), descending.
-            <div className="mt-4 border-t pt-3">
-              <div className="mb-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
-                {t(($) => $.by_user.tools_label)}
-              </div>
-              <div className="space-y-1">
-                {toolBreakdown.map((share) => (
-                  <div
-                    key={share.tool}
-                    className="flex items-center justify-between text-xs"
-                  >
-                    <span className="font-medium">
-                      {t(($) => $.by_user[TOOL_LABEL_KEY[share.tool]])}
-                    </span>
-                    <span className="tabular-nums text-muted-foreground">
-                      {share.pct}%
-                    </span>
+          effectiveOwnerId !== null || selectedRecordedRows.length > 0 ? (
+            <>
+              {effectiveOwnerId !== null && toolBreakdown.length > 0 ? (
+                // Real tool breakdown — the selected owner's ambient tokens
+                // folded by explicit provider, descending.
+                <div className="mt-4 border-t pt-3">
+                  <div className="mb-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">
+                    {t(($) => $.by_user.tools_label)}
                   </div>
-                ))}
-              </div>
-            </div>
+                  <div className="space-y-1">
+                    {toolBreakdown.map((share) => (
+                      <div
+                        key={share.tool}
+                        className="flex items-center justify-between text-xs"
+                      >
+                        <span className="font-medium">
+                          {t(($) => $.by_user[TOOL_LABEL_KEY[share.tool]])}
+                        </span>
+                        <span className="tabular-nums text-muted-foreground">
+                          {share.pct}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              <RecordedUsageDimensions rows={selectedRecordedRows} />
+            </>
           ) : null
         }
       />
@@ -1112,12 +1158,14 @@ export function AgentUsagePanel({
   wsId,
   viewTZ,
   rows,
+  recordedRows,
   agents,
   lessThanMinuteLabel,
 }: {
   wsId: string;
   viewTZ: string;
   rows: AgentDashboardRow[];
+  recordedRows: import("@multica/core/types").RecordedUsageRow[];
   agents: { id: string; name: string }[];
   lessThanMinuteLabel: string;
 }) {
@@ -1137,6 +1185,15 @@ export function AgentUsagePanel({
   const heatmapQuery = useQuery(
     dashboardAgentUsageDailyOptions(wsId, effectiveAgentId, viewTZ),
   );
+  const selectedRecordedRows = useMemo(
+    () =>
+      recordedRows.filter(
+        (row) =>
+          row.source_kind === "task" &&
+          (effectiveAgentId === null || row.agent_id === effectiveAgentId),
+      ),
+    [effectiveAgentId, recordedRows],
+  );
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
@@ -1154,6 +1211,11 @@ export function AgentUsagePanel({
         hasSelection={effectiveAgentId !== null}
         isLoading={heatmapQuery.isLoading}
         viewTZ={viewTZ}
+        extra={
+          effectiveAgentId !== null || selectedRecordedRows.length > 0 ? (
+            <RecordedUsageDimensions rows={selectedRecordedRows} />
+          ) : null
+        }
       />
     </div>
   );

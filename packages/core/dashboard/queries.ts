@@ -3,6 +3,8 @@ import { api } from "../api";
 
 export const dashboardKeys = {
   all: (wsId: string) => ["dashboard", wsId] as const,
+  recordedUsage: (wsId: string, days: number, tz: string) =>
+    [...dashboardKeys.all(wsId), "recorded-usage", days, tz] as const,
   daily: (
     wsId: string,
     days: number,
@@ -66,6 +68,19 @@ const STALE_TIME = 60 * 1000;
 // named constant and threaded into the query key so the 26-week window is
 // explicit and never collides with a leaderboard cache entry.
 export const HEATMAP_DAYS = 182;
+
+export function dashboardRecordedUsageOptions(
+  wsId: string,
+  days: number,
+  tz: string,
+) {
+  return queryOptions({
+    queryKey: dashboardKeys.recordedUsage(wsId, days, tz),
+    queryFn: () => api.getDashboardRecordedUsage({ days, tz }),
+    enabled: !!wsId,
+    staleTime: STALE_TIME,
+  });
+}
 
 // `tz` participates in every dashboard key so a Preferences change
 // repoints the cache. All four series — token rollups and the

@@ -21,12 +21,16 @@ const runtimeUsageOptions = vi.hoisted(() =>
 const runtimeUsageByAgentOptions = vi.hoisted(() =>
   vi.fn((..._args: unknown[]) => ({ kind: "by-agent" as const })),
 );
+const runtimeRecordedUsageOptions = vi.hoisted(() =>
+  vi.fn((..._args: unknown[]) => ({ kind: "recorded" as const })),
+);
 
 vi.mock("../../common/use-viewing-timezone", () => ({
   useViewingTimezone: () => VIEWER_TZ,
 }));
 
 vi.mock("@multica/core/runtimes/queries", () => ({
+  runtimeRecordedUsageOptions,
   runtimeUsageOptions,
   runtimeUsageByAgentOptions,
 }));
@@ -73,7 +77,17 @@ vi.mock("@tanstack/react-query", async () => {
   return {
     ...actual,
     useQuery: (opts: { kind?: string }) => ({
-      data: opts?.kind === "usage" ? usageRows : [],
+      data:
+        opts?.kind === "usage"
+          ? usageRows
+          : opts?.kind === "recorded"
+            ? {
+                schema_version: 2,
+                rows: [],
+                health: { state: "healthy_zero" },
+                quota: { status: "not_enabled", reason: "planned" },
+              }
+            : [],
       isLoading: false,
     }),
   };
@@ -125,6 +139,7 @@ function Wrapper({ children }: { children: ReactNode }) {
 
 describe("UsageSection — Viewing timezone wiring", () => {
   beforeEach(() => {
+    runtimeRecordedUsageOptions.mockClear();
     runtimeUsageOptions.mockClear();
     runtimeUsageByAgentOptions.mockClear();
   });
@@ -136,6 +151,15 @@ describe("UsageSection — Viewing timezone wiring", () => {
     const [, days, tz] = runtimeUsageOptions.mock.calls[0]!;
     expect(days).toBe(180);
     expect(tz).toBe(VIEWER_TZ);
+  });
+
+  it("shows recorded usage health and the separate quota namespace", () => {
+    render(<UsageSection runtime={RUNTIME} />, { wrapper: Wrapper });
+
+    expect(screen.getByText("Healthy · no usage")).toBeTruthy();
+    expect(
+      screen.getByText(/Provider quota tracking is not enabled/),
+    ).toBeTruthy();
   });
 
   it("renders the heatmap in the viewer's tz", () => {

@@ -111,6 +111,8 @@ func TestRunRuntimePollerIsolatesSlowRuntime(t *testing.T) {
 		PollInterval:       50 * time.Millisecond,
 		MaxConcurrentTasks: 4,
 	}, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	d.runtimeIndex["runtime-slow"] = Runtime{ID: "runtime-slow", Provider: "claude"}
+	d.runtimeIndex["runtime-fast"] = Runtime{ID: "runtime-fast", Provider: "claude"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -146,6 +148,294 @@ func TestRunRuntimePollerIsolatesSlowRuntime(t *testing.T) {
 	}
 }
 
+func TestRuntimePollerDoesNotClaimUntilStartupCapabilityResolves(t *testing.T) {
+	var claims atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/tasks/claim") {
+			claims.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"task":null}`))
+	}))
+	defer srv.Close()
+
+	d := New(Config{
+		ServerBaseURL: srv.URL, PollInterval: 10 * time.Millisecond,
+		MaxConcurrentTasks: 1,
+	}, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	d.runtimeIndex["runtime-claude"] = Runtime{ID: "runtime-claude", Provider: "claude"}
+	d.pauseUsageCollectionForCapabilityCheck()
+	sem := newTaskSlotSemaphore(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var taskWG sync.WaitGroup
+	go func() {
+		d.runRuntimePoller(ctx, ctx, "runtime-claude", sem, make(chan struct{}, 1), &taskWG)
+		close(done)
+	}()
+
+	time.Sleep(2 * usageClaimGatePoll)
+	if got := claims.Load(); got != 0 {
+		cancel()
+		<-done
+		t.Fatalf("startup-unknown poller made %d ClaimTask calls", got)
+	}
+	if len(sem) != 1 || d.activeTasks.Load() != 0 {
+		cancel()
+		<-done
+		t.Fatalf("startup gate consumed capacity: slots=%d active=%d", len(sem), d.activeTasks.Load())
+	}
+
+	// An old server resolves this provider directly to legacy. The same poller
+	// should then begin claiming without a restart.
+	d.setUsageV2Capability(false, nil)
+	deadline := time.Now().Add(2 * time.Second)
+	for claims.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if claims.Load() == 0 {
+		cancel()
+		<-done
+		t.Fatal("poller did not resume after capability resolved to legacy")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("poller did not stop after context cancellation")
+	}
+}
+
+func TestRuntimePollerAccountingGateCancellationReturnsImmediately(t *testing.T) {
+	var claims atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		claims.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"task":null}`))
+	}))
+	defer srv.Close()
+	d := New(Config{
+		ServerBaseURL: srv.URL, PollInterval: 10 * time.Millisecond,
+		MaxConcurrentTasks: 1,
+	}, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	d.runtimeIndex["runtime-claude"] = Runtime{ID: "runtime-claude", Provider: "claude"}
+	d.pauseUsageCollectionForCapabilityCheck()
+	sem := newTaskSlotSemaphore(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var taskWG sync.WaitGroup
+	go func() {
+		d.runRuntimePoller(ctx, ctx, "runtime-claude", sem, make(chan struct{}, 1), &taskWG)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("accounting-gated poller ignored context cancellation")
+	}
+	if claims.Load() != 0 || len(sem) != 1 {
+		t.Fatalf("cancelled gate touched claim/capacity: claims=%d slots=%d", claims.Load(), len(sem))
+	}
+}
+
+func TestRuntimePollerFutureHandoverFlushesBeforeClaimWithoutTakingSlot(t *testing.T) {
+	collector := &fakeCollector{source: "claude"}
+	var claims atomic.Int64
+	var claimBeforeFlush atomic.Bool
+	var firstClaimAt atomic.Int64
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/tasks/claim") {
+			if len(collector.seenPrevStates()) == 0 {
+				claimBeforeFlush.Store(true)
+			}
+			claims.Add(1)
+			firstClaimAt.CompareAndSwap(0, time.Now().UTC().UnixNano())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"task":null}`))
+	})
+	d := newAmbientTestDaemon(t, h, collector)
+	d.cfg.PollInterval = 10 * time.Millisecond
+	d.cfg.MaxConcurrentTasks = 1
+	d.usageV2 = &usageV2Pipeline{}
+	handover := time.Now().UTC().Add(300 * time.Millisecond)
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": handover})
+	sem := newTaskSlotSemaphore(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var taskWG sync.WaitGroup
+	go func() {
+		d.runRuntimePoller(ctx, ctx, "rt-claude", sem, make(chan struct{}, 1), &taskWG)
+		close(done)
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	if got := claims.Load(); got != 0 {
+		cancel()
+		<-done
+		t.Fatalf("future-U poller claimed %d tasks before U", got)
+	}
+	if len(sem) != 1 || d.activeTasks.Load() != 0 {
+		cancel()
+		<-done
+		t.Fatalf("future-U gate consumed capacity: slots=%d active=%d", len(sem), d.activeTasks.Load())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for claims.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if claims.Load() == 0 {
+		cancel()
+		<-done
+		t.Fatal("poller did not claim after U")
+	}
+	if claimBeforeFlush.Load() || len(collector.seenPrevStates()) != 1 {
+		cancel()
+		<-done
+		t.Fatalf("claim preceded final legacy flush: before=%v scans=%d", claimBeforeFlush.Load(), len(collector.seenPrevStates()))
+	}
+	if claimedAt := time.Unix(0, firstClaimAt.Load()).UTC(); claimedAt.Before(handover) {
+		cancel()
+		<-done
+		t.Fatalf("first claim at %s before U=%s", claimedAt, handover)
+	}
+	cancel()
+	<-done
+}
+
+func TestRuntimePollerUsageGateIsProviderScoped(t *testing.T) {
+	var claudeClaims atomic.Int64
+	var codexClaims atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/runtime-claude/"):
+			claudeClaims.Add(1)
+		case strings.Contains(r.URL.Path, "/runtime-codex/"):
+			codexClaims.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"task":null}`))
+	}))
+	defer srv.Close()
+
+	d := New(Config{
+		ServerBaseURL: srv.URL, PollInterval: 10 * time.Millisecond,
+		MaxConcurrentTasks: 2,
+	}, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	d.runtimeIndex["runtime-claude"] = Runtime{ID: "runtime-claude", Provider: "claude"}
+	d.runtimeIndex["runtime-codex"] = Runtime{ID: "runtime-codex", Provider: "codex"}
+	d.usageV2 = &usageV2Pipeline{}
+	d.setUsageV2Capability(false, nil)
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": time.Now().UTC().Add(time.Hour)})
+	sem := newTaskSlotSemaphore(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	var taskWG sync.WaitGroup
+	var pollers sync.WaitGroup
+	for _, runtimeID := range []string{"runtime-claude", "runtime-codex"} {
+		pollers.Add(1)
+		go func() {
+			defer pollers.Done()
+			d.runRuntimePoller(ctx, ctx, runtimeID, sem, make(chan struct{}, 1), &taskWG)
+		}()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for codexClaims.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if codexClaims.Load() == 0 {
+		cancel()
+		pollers.Wait()
+		t.Fatal("legacy Codex poller was blocked by Claude future U")
+	}
+	if got := claudeClaims.Load(); got != 0 {
+		cancel()
+		pollers.Wait()
+		t.Fatalf("Claude future-U poller made %d claims", got)
+	}
+	cancel()
+	pollers.Wait()
+}
+
+func TestRuntimePollersElapsedHandoverShutdownDoesNotWaitForAccountingLock(t *testing.T) {
+	var claims atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/tasks/claim") {
+			claims.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"task":null}`))
+	}))
+	defer srv.Close()
+
+	d := New(Config{
+		ServerBaseURL: srv.URL, PollInterval: 10 * time.Millisecond,
+		MaxConcurrentTasks: 2,
+	}, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	d.runtimeIndex["runtime-claude"] = Runtime{ID: "runtime-claude", Provider: "claude"}
+	d.runtimeIndex["runtime-codex"] = Runtime{ID: "runtime-codex", Provider: "codex"}
+	d.usageV2 = &usageV2Pipeline{}
+	elapsedHandover := time.Now().UTC().Add(-time.Minute)
+	d.setUsageV2Capability(true, map[string]time.Time{
+		"claude": elapsedHandover,
+		"codex":  elapsedHandover,
+	})
+
+	// Model one provider's final flush holding the global accounting boundary.
+	// Both elapsed-U pollers must remain pre-claim and still stop on cancellation.
+	d.usageAccountingMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			d.usageAccountingMu.Unlock()
+		}
+	}()
+
+	sem := newTaskSlotSemaphore(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	var taskWG sync.WaitGroup
+	var pollers sync.WaitGroup
+	for _, runtimeID := range []string{"runtime-claude", "runtime-codex"} {
+		runtimeID := runtimeID
+		pollers.Add(1)
+		go func() {
+			defer pollers.Done()
+			d.runRuntimePoller(ctx, ctx, runtimeID, sem, make(chan struct{}, 1), &taskWG)
+		}()
+	}
+	time.Sleep(5 * usageAccountingLockPoll)
+	if got := claims.Load(); got != 0 {
+		cancel()
+		pollers.Wait()
+		t.Fatalf("elapsed-U pollers made %d claims while accounting lock was held", got)
+	}
+	if len(sem) != 2 {
+		cancel()
+		pollers.Wait()
+		t.Fatalf("elapsed-U gate consumed capacity: slots=%d", len(sem))
+	}
+
+	started := time.Now()
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		pollers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("elapsed-U pollers waited for accounting lock during shutdown")
+	}
+	if elapsed := time.Since(started); elapsed > 250*time.Millisecond {
+		t.Fatalf("elapsed-U poller shutdown took %s", elapsed)
+	}
+
+	d.usageAccountingMu.Unlock()
+	locked = false
+}
+
 // TestRunRuntimePollerSkipsClaimWhenAtCapacity pins the slot-before-claim
 // invariant: when no execution slots are available, the poller must NOT
 // call ClaimTask. Pre-claiming and then waiting for a slot would let the
@@ -172,6 +462,7 @@ func TestRunRuntimePollerSkipsClaimWhenAtCapacity(t *testing.T) {
 		PollInterval:       20 * time.Millisecond,
 		MaxConcurrentTasks: 1,
 	}, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	d.runtimeIndex["runtime-busy"] = Runtime{ID: "runtime-busy", Provider: "claude"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -214,6 +505,7 @@ func TestRunRuntimePollerClaimsWhenSlotBecomesAvailable(t *testing.T) {
 		PollInterval:       time.Hour,
 		MaxConcurrentTasks: 1,
 	}, slog.New(slog.NewTextHandler(noopWriter{}, nil)))
+	d.runtimeIndex["runtime-waiting"] = Runtime{ID: "runtime-waiting", Provider: "claude"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -294,6 +586,7 @@ func TestPollLoopShutdownWaitsForPollersBeforeTaskWG(t *testing.T) {
 		workspaceID: "ws-1",
 		runtimeIDs:  []string{"runtime-1"},
 	}
+	d.runtimeIndex["runtime-1"] = Runtime{ID: "runtime-1", Provider: "claude"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	pollDone := make(chan error, 1)
@@ -347,6 +640,8 @@ func TestPollLoopTargetsRuntimeWakeup(t *testing.T) {
 		workspaceID: "ws-1",
 		runtimeIDs:  []string{"runtime-fast", "runtime-slow"},
 	}
+	d.runtimeIndex["runtime-fast"] = Runtime{ID: "runtime-fast", Provider: "claude"}
+	d.runtimeIndex["runtime-slow"] = Runtime{ID: "runtime-slow", Provider: "claude"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
