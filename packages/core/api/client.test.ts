@@ -657,3 +657,24 @@ describe("ApiClient — TEA-113 fleet one-click update", () => {
     expect(release.tag_name).toBe("v0.4.15");
   });
 });
+
+describe("ApiClient recorded usage", () => {
+  it("marks malformed successful payloads as error instead of unconfigured", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new ApiClient("https://api.example.test");
+
+    const runtime = await client.getRuntimeRecordedUsage("runtime-1");
+    const dashboard = await client.getDashboardRecordedUsage();
+
+    expect(runtime.health.state).toBe("error");
+    expect(dashboard.health.state).toBe("error");
+  });
+});

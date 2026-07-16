@@ -3,13 +3,17 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // makeAmbientEntries builds n deterministic ambient entries with distinct
@@ -234,6 +238,174 @@ func TestRunAmbientUsage_BatchFailureLeavesWatermarkUncommitted(t *testing.T) {
 	}
 }
 
+func TestTaskStartingAfterHandoverSynchronouslyFinalizesLegacyBeforeV2Pin(t *testing.T) {
+	var calls atomic.Int64
+	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	fc := &fakeCollector{
+		source:    "claude",
+		entries:   makeAmbientEntries(1),
+		nextState: json.RawMessage(`{"watermark":1}`),
+	}
+	d := newAmbientTestDaemon(t, h, fc)
+	d.usageV2 = &usageV2Pipeline{}
+	handover := time.Now().UTC().Add(-time.Millisecond)
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": handover})
+
+	protocol, err := d.pinTaskUsageProtocol(context.Background(), "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if protocol.reportLegacy || !protocol.captureV2 {
+		t.Fatalf("post-U protocol=%+v, want exclusive v2", protocol)
+	}
+	if !d.usesUsageV2("claude", time.Now().UTC()) {
+		t.Fatal("v2 task was pinned before the final legacy watermark committed")
+	}
+	if calls.Load() != 1 || len(fc.seenPrevStates()) != 1 {
+		t.Fatalf("synchronous final flush calls=%d scans=%d", calls.Load(), len(fc.seenPrevStates()))
+	}
+}
+
+func TestTaskStartingAfterHandoverFailsClosedWhenFinalLegacyFlushFails(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	})
+	fc := &fakeCollector{
+		source:    "claude",
+		entries:   makeAmbientEntries(1),
+		nextState: json.RawMessage(`{"watermark":1}`),
+	}
+	d := newAmbientTestDaemon(t, h, fc)
+	d.usageV2 = &usageV2Pipeline{}
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": time.Now().UTC().Add(-time.Millisecond)})
+
+	if _, err := d.pinTaskUsageProtocol(context.Background(), "claude"); err == nil {
+		t.Fatal("post-U task did not fail closed after the final legacy flush failed")
+	}
+	if d.usesUsageV2("claude", time.Now().UTC()) {
+		t.Fatal("failed legacy flush activated v2")
+	}
+	if _, ok := d.loadCollectorStore().Collectors["claude"]; ok {
+		t.Fatal("failed final flush advanced the legacy watermark")
+	}
+}
+
+func TestUsageClaimGateFutureHandoverStopsOnContextCancellation(t *testing.T) {
+	d := New(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.usageV2 = &usageV2Pipeline{}
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": time.Now().UTC().Add(time.Hour)})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	started := time.Now()
+	err := d.waitForUsageAccountingClaimGate(ctx, "claude")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("claim gate error=%v, want context cancellation", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("cancelled handover wait took %s", elapsed)
+	}
+}
+
+func TestUsageAccountingClaimGateStepElapsedHandoverLockWaitIsCancellable(t *testing.T) {
+	d := New(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.usageV2 = &usageV2Pipeline{}
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": time.Now().UTC().Add(-time.Minute)})
+	d.usageAccountingMu.Lock()
+	defer d.usageAccountingMu.Unlock()
+
+	type gateResult struct {
+		ready  bool
+		wait   time.Time
+		reason string
+		err    error
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	resultCh := make(chan gateResult, 1)
+	go func() {
+		ready, wait, reason, err := d.usageAccountingClaimGateStep(ctx, "claude")
+		resultCh <- gateResult{ready: ready, wait: wait, reason: reason, err: err}
+	}()
+	time.Sleep(2 * usageAccountingLockPoll)
+	cancel()
+
+	select {
+	case result := <-resultCh:
+		if result.ready || !result.wait.IsZero() {
+			t.Fatalf("cancelled elapsed-U gate returned ready=%v wait=%s", result.ready, result.wait)
+		}
+		if result.reason != "boundary_lock_cancelled" {
+			t.Fatalf("cancelled elapsed-U reason=%q", result.reason)
+		}
+		if !errors.Is(result.err, context.Canceled) {
+			t.Fatalf("cancelled elapsed-U error=%v, want context cancellation", result.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("elapsed-U gate did not stop while accounting mutex remained held")
+	}
+}
+
+func TestUnsupportedUsageProtocolDoesNotEnterHandoverWait(t *testing.T) {
+	d := New(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d.setUsageV2Capability(false, nil)
+
+	started := time.Now()
+	if err := d.waitForUsageAccountingClaimGate(context.Background(), "claude"); err != nil {
+		t.Fatal(err)
+	}
+	protocol, err := d.prepareTaskUsage(context.Background(), Task{ID: "legacy-only"}, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !protocol.reportLegacy || protocol.captureV2 {
+		t.Fatalf("unsupported protocol=%+v, want legacy only", protocol)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("unsupported provider entered a handover wait for %s", elapsed)
+	}
+}
+
+func TestHandleTaskHandoverFlushFailureDoesNotLaunchProvider(t *testing.T) {
+	var runnerCalls atomic.Int64
+	var failCalls atomic.Int64
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusOK)
+		case strings.Contains(r.URL.Path, "/usage"):
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			failCalls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	fc := &fakeCollector{
+		source:    "claude",
+		entries:   makeAmbientEntries(1),
+		nextState: json.RawMessage(`{"watermark":1}`),
+	}
+	d := newAmbientTestDaemon(t, h, fc)
+	d.usageV2 = &usageV2Pipeline{}
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": time.Now().UTC().Add(-time.Millisecond)})
+	d.runner = taskRunnerFunc(func(context.Context, Task, string, int, *slog.Logger) (TaskResult, error) {
+		runnerCalls.Add(1)
+		return TaskResult{}, nil
+	})
+
+	d.handleTask(context.Background(), Task{ID: "failed-handover", RuntimeID: "rt-claude"}, 0)
+	if runnerCalls.Load() != 0 {
+		t.Fatal("provider runner launched after final legacy flush failed")
+	}
+	if failCalls.Load() != 1 {
+		t.Fatalf("task failure callbacks=%d, want 1", failCalls.Load())
+	}
+}
+
 // TestRunAmbientUsage_NoRuntimeSkipsWithoutCommit proves that with no matching
 // runtime registered, the collector is not even scanned and nothing is
 // committed — the watermark is preserved for when a runtime appears.
@@ -251,5 +423,36 @@ func TestRunAmbientUsage_NoRuntimeSkipsWithoutCommit(t *testing.T) {
 	store := d.loadCollectorStore()
 	if _, ok := store.Collectors["claude"]; ok {
 		t.Fatal("nothing should be committed when there is no runtime")
+	}
+}
+
+func TestRunAmbientUsageFinalFlushExcludesPostHandoverEvents(t *testing.T) {
+	handover := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
+	entries := makeAmbientEntries(2)
+	entries[0].EventAt = handover.Add(-time.Minute).Format(time.RFC3339Nano)
+	entries[1].EventAt = handover.Add(time.Minute).Format(time.RFC3339Nano)
+	var uploaded []AmbientUsageEntry
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Usage []AmbientUsageEntry `json:"usage"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		uploaded = append(uploaded, body.Usage...)
+		w.WriteHeader(http.StatusOK)
+	})
+	fc := &fakeCollector{source: "claude", entries: entries, nextState: json.RawMessage(`{"handover":true}`)}
+	d := newAmbientTestDaemon(t, h, fc)
+	d.setUsageV2Capability(true, map[string]time.Time{"claude": handover})
+	d.runAmbientUsage(context.Background())
+	if len(uploaded) != 1 || uploaded[0].EventAt != entries[0].EventAt {
+		t.Fatalf("final legacy upload crossed U: %+v", uploaded)
+	}
+	if !d.usesUsageV2("claude", time.Now().UTC()) || d.shouldCollectLegacyUsage("claude") {
+		t.Fatal("exclusive v2 handover did not activate after the bounded final flush")
+	}
+	if got := d.loadCollectorStore().Collectors["claude"]; string(got) != `{"handover":true}` {
+		t.Fatalf("final legacy watermark=%s", got)
 	}
 }

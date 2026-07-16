@@ -404,9 +404,19 @@ func main() {
 	// logging them on the tick that fails and retrying on the next
 	// cycle, so a temporary outage does not crash the server.
 	schedulerMgr := scheduler.NewManager(pool, scheduler.Options{})
-	if err := schedulerMgr.Register(scheduler.TaskUsageHourlyJob(pool)); err != nil {
-		slog.Warn("scheduler: failed to register task_usage_hourly rollup job", "error", err)
-	} else {
+	registeredSchedulerJob := false
+	for _, job := range []scheduler.JobSpec{
+		scheduler.TaskUsageHourlyJob(pool),
+		scheduler.UsageV2RollupJob(pool),
+		scheduler.UsageV2RetentionJob(pool),
+	} {
+		if err := schedulerMgr.Register(job); err != nil {
+			slog.Warn("scheduler: failed to register job", "job", job.Name, "error", err)
+			continue
+		}
+		registeredSchedulerJob = true
+	}
+	if registeredSchedulerJob {
 		go func() {
 			_ = schedulerMgr.Run(sweepCtx)
 		}()

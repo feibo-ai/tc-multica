@@ -7,8 +7,12 @@ import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { Button } from "@multica/ui/components/ui/button";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { agentListOptions } from "@multica/core/workspace/queries";
-import type { RuntimeUsage, AgentRuntime } from "@multica/core/types";
+import type {
+  RuntimeUsage,
+  AgentRuntime,
+} from "@multica/core/types";
 import {
+  runtimeRecordedUsageOptions,
   runtimeUsageOptions,
   runtimeUsageByAgentOptions,
 } from "@multica/core/runtimes/queries";
@@ -37,6 +41,7 @@ import {
   ActivityHeatmap,
 } from "./charts";
 import { CustomPricingDialog } from "./custom-pricing-dialog";
+import { RecordedUsageStatus } from "./recorded-usage-status";
 import { useT } from "../../i18n";
 
 // Single source of truth for the period selector. KPIs, the When-chart, the
@@ -137,6 +142,9 @@ export function UsageSection({ runtime }: { runtime: AgentRuntime }) {
   const { data: usage = [], isLoading: loading } = useQuery(
     runtimeUsageOptions(runtimeId, 180, tz),
   );
+  const { data: recordedUsage, isError: recordedUsageError } = useQuery(
+    runtimeRecordedUsageOptions(runtimeId, 180, tz),
+  );
   const [dim, setDim] = useState<Exclude<WhenTab, "heatmap">>("daily");
   const [days, setDays] = useState<TimeRange>(30);
   // Subscribe so the KPI cards (which call estimateCost at render-time, not
@@ -146,7 +154,17 @@ export function UsageSection({ runtime }: { runtime: AgentRuntime }) {
   useCustomPricingStore((s) => s.pricings);
 
   if (loading) return <UsageSkeleton />;
-  if (usage.length === 0) return <UsageEmpty />;
+  if (usage.length === 0) {
+    return (
+      <div className="space-y-5">
+        <RecordedUsageStatus
+          data={recordedUsage}
+          isError={recordedUsageError}
+        />
+        <UsageEmpty />
+      </div>
+    );
+  }
 
   // Slice the cached 180-day window into the user's selected sub-window AND
   // the immediately prior window of equal length. The KPI delta ("+18% vs
@@ -178,6 +196,10 @@ export function UsageSection({ runtime }: { runtime: AgentRuntime }) {
 
   return (
     <div className="space-y-5">
+      <RecordedUsageStatus
+        data={recordedUsage}
+        isError={recordedUsageError}
+      />
       {/* Page-wide period selector. Lives at the top because it controls
           basically everything below: the KPI numbers and labels, the
           daily / weekly chart window, and the cost-by aggregations. The
@@ -870,4 +892,3 @@ function computeTotals(rows: RuntimeUsage[]): UsageTotals {
     { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, cacheSavings: 0 },
   );
 }
-

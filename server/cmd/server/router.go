@@ -555,6 +555,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/runtimes/{runtimeId}/local-skills/{requestId}/result", h.ReportLocalSkillListResult)
 		r.Post("/runtimes/{runtimeId}/local-skills/import/{requestId}/result", h.ReportLocalSkillImportResult)
 		r.Post("/runtimes/{runtimeId}/usage", h.ReportRuntimeUsage)
+		r.Post("/runtimes/{runtimeId}/usage-v2/sources", h.RegisterUsageV2Source)
+		r.Post("/runtimes/{runtimeId}/usage-v2/ingest", h.IngestUsageV2)
+		r.Post("/runtimes/{runtimeId}/usage-v2/coverage", h.ReportUsageV2Coverage)
+		r.Post("/runtimes/{runtimeId}/usage-v2/source-set/rotate", h.RotateUsageV2SourceSet)
+		r.Post("/runtimes/{runtimeId}/usage-v2/source-set/revoke", h.RevokeUsageV2SourceSet)
+		r.Post("/runtimes/{runtimeId}/usage-v2/claims/{eventKey}/transfer", h.TransferUsageV2Claim)
+		r.Post("/runtimes/{runtimeId}/usage-v2/generations/{generationId}/revoke", h.RevokeUsageV2Generation)
 
 		r.Get("/tasks/{taskId}/status", h.GetTaskStatus)
 		r.Post("/tasks/{taskId}/start", h.StartTask)
@@ -985,7 +992,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 						r.Get("/", h.GetIntegration)
 						r.Get("/status", h.GetIntegrationStatus)
 						r.Get("/active-deployment", h.GetActiveDeployment)
-					r.Get("/deployments", h.ListDeployments)
+						r.Get("/deployments", h.ListDeployments)
 						r.With(middleware.RequireCapability(middleware.CapIntegrationsWrite)).
 							Patch("/config", h.UpdateIntegrationConfig)
 						r.With(middleware.RequireCapability(middleware.CapIntegrationsWrite)).
@@ -1017,6 +1024,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// "/{slug}/dashboard" page. Optional ?project_id filter scopes
 			// the rollup to a single project.
 			r.Route("/api/dashboard", func(r chi.Router) {
+				r.Get("/usage/recorded", h.GetDashboardRecordedUsage)
 				r.Get("/usage/daily", h.GetDashboardUsageDaily)
 				r.Get("/usage/by-agent", h.GetDashboardUsageByAgent)
 				r.Get("/usage/by-person", h.GetDashboardUsageByPerson)
@@ -1040,6 +1048,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/", h.ListAgentRuntimes)
 				r.Route("/{runtimeId}", func(r chi.Router) {
 					r.Patch("/", h.UpdateAgentRuntime)
+					r.Get("/usage/recorded", h.GetRuntimeRecordedUsage)
 					r.Get("/usage", h.GetRuntimeUsage)
 					r.Get("/usage/by-agent", h.GetRuntimeUsageByAgent)
 					r.Get("/usage/by-hour", h.GetRuntimeUsageByHour)

@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "fixture": true,
+  "seed": "multica-usage-v2-corpus-2026-07-15",
+  "candidate_count": 10000,
+  "mock_outbox_ack_count": 100,
+  "error_threshold": 0.01,
+  "base_commit": "d2372d7f72e6ff06fc70865c3ceecea6ce9b7e2b",
+  "window_start": "2026-07-01T00:00:00Z",
+  "window_end": "2026-07-08T00:00:00Z",
+  "baseline_descriptor": "base=d2372d7f72e6ff06fc70865c3ceecea6ce9b7e2b;runs=2;known_failure=TestGetConfigUsesFrontendOriginForSameOriginDaemonSetup,TestGetConfigOmitsOfficialCloudDaemonSetup;owner=TEA-1084;resolved=true",
+  "baseline_hash": "c67668a0d13ebd886b5957e0a639f619d74d29772f20bd2669f3ad98a745b560",
+  "allowlist_descriptor": "",
+  "allowlist_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "canary_inventory_descriptor": "source=independent_source_registry_snapshot;dimensions=machine_id,source_id,provider,model,utc_day;rows=complete_including_zero;freeze=before_canary_window",
+  "canary_inventory_descriptor_hash": "6a8411bb4ee75b51dd9fd32af1512f404f15e4cb4bc60c1538816cd5855e4a0a",
+  "expected_canary_inventory_sha256": "3fae61ab21e039acefd4b35737ac35990e91f3a0a13c55f1cd1138f6f74350ed",
+  "expected_corpus_sha256": "db1d52358a1179a417ea8e628ecad5cdeab9b70cea974bf9673a1255c9879606"
+}

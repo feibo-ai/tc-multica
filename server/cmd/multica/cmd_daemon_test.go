@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -140,4 +143,61 @@ func valueColumn(t *testing.T, line string) int {
 	}
 	t.Fatalf("line missing value: %q", line)
 	return 0
+}
+
+func TestRequestDaemonUsagePurgeSendsExplicitConfirmation(t *testing.T) {
+	t.Parallel()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/usage-v2/purge" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		if got := r.Header.Get("X-Multica-Usage-Purge"); got != "PURGE" {
+			t.Errorf("confirmation header = %q", got)
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("content type = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"status":"purged","revoked_generations":3}`)
+	})}
+	defer server.Close()
+	go server.Serve(listener)
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	result, err := requestDaemonUsagePurge(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "purged" || result.RevokedGenerations != 3 {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestRequestDaemonUsagePurgeReportsFailClosedError(t *testing.T) {
+	t.Parallel()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "remote revocation failed; local ledger preserved", http.StatusBadGateway)
+	})}
+	defer server.Close()
+	go server.Serve(listener)
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	_, err = requestDaemonUsagePurge(port)
+	if err == nil || !strings.Contains(err.Error(), "local ledger preserved") {
+		t.Fatalf("error = %v", err)
+	}
 }

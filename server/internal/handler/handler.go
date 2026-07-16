@@ -28,6 +28,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/secrets"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
+	"github.com/multica-ai/multica/server/internal/usageingest"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -141,6 +142,7 @@ type Handler struct {
 	// nothing. Defaults to a GitHub-pinned origin; tests inject a fake.
 	MirrorCache  *mirrorCache
 	CloudRuntime cloudRuntimeProxy
+	UsageIngest  *usageingest.Service
 	// Lark integration. All three are nil when the Lark master key
 	// (MULTICA_LARK_SECRET_KEY) is unset; the corresponding HTTP
 	// handlers return 503 in that case so a misconfigured self-host
@@ -238,7 +240,8 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 			BaseURL: cfg.CloudRuntimeFleetURL,
 			Timeout: cfg.CloudRuntimeFleetTimeout,
 		}),
-		cfg: cfg,
+		UsageIngest: usageingest.New(txStarter),
+		cfg:         cfg,
 	}
 }
 

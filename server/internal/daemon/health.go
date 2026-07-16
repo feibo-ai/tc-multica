@@ -14,6 +14,8 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 )
 
+const usagePurgeConfirmation = "PURGE"
+
 // HealthResponse is returned by the daemon's local health endpoint.
 type HealthResponse struct {
 	Status string `json:"status"`
@@ -132,12 +134,80 @@ func (d *Daemon) shutdownHandler() http.HandlerFunc {
 	}
 }
 
+type usagePurgeRequest struct {
+	Confirmation string `json:"confirmation"`
+}
+
+// usagePurgeHandler exposes secure usage deletion only through the live local
+// daemon. Keeping the operation behind the collector owner avoids deleting a
+// ledger while another process is scanning or uploading it. The custom header
+// also forces browser callers through a CORS preflight, which this loopback
+// server does not authorize.
+func (d *Daemon) usagePurgeHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Header.Get("X-Multica-Usage-Purge") != usagePurgeConfirmation ||
+			r.Header.Get("Content-Type") != "application/json" {
+			http.Error(w, "explicit purge confirmation is required", http.StatusBadRequest)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var req usagePurgeRequest
+		if err := decoder.Decode(&req); err != nil || req.Confirmation != usagePurgeConfirmation {
+			http.Error(w, "explicit purge confirmation is required", http.StatusBadRequest)
+			return
+		}
+
+		result, err := d.securePurgeUsage(r.Context())
+		if err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, ErrUsagePurgeBusy):
+				status = http.StatusConflict
+			case errors.Is(err, ErrUsagePurgeUnavailable):
+				status = http.StatusServiceUnavailable
+			case errors.Is(err, ErrUsagePurgeRemoteRevocation):
+				status = http.StatusBadGateway
+			}
+			http.Error(w, err.Error(), status)
+			if (errors.Is(err, ErrUsagePurgeRemoteRevocation) || errors.Is(err, ErrUsagePurgeLocalDeletion) || errors.Is(err, ErrUsagePurgeRecoveryRequired)) && d.cancelFunc != nil {
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				// A transport failure can follow a committed server tombstone.
+				// Stop instead of resuming collection against an ambiguously
+				// revoked generation; a later purge retries idempotently.
+				go d.cancelFunc()
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(result)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		if d.cancelFunc != nil {
+			// Let the successful response leave the socket before the health
+			// server observes cancellation and closes its listener.
+			go d.cancelFunc()
+		}
+	}
+}
+
 // serveHealth runs the health HTTP server on the given listener.
 // Blocks until ctx is cancelled.
 func (d *Daemon) serveHealth(ctx context.Context, ln net.Listener, startedAt time.Time) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", d.healthHandler(startedAt))
 	mux.HandleFunc("/shutdown", d.shutdownHandler())
+	mux.HandleFunc("/usage-v2/purge", d.usagePurgeHandler())
 
 	mux.HandleFunc("/repo/checkout", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
