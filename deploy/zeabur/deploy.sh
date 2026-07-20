@@ -21,10 +21,15 @@
 #   shipped because PROJECT_ID/ENV_ID and the service names were wrong, so the
 #   list returned [] and nothing was ever retagged — not a missing redeploy.)
 #
-# Why we don't trust exit codes:
+# Why we don't trust exit codes OR the absence of an "ERROR" marker:
 #   the zeabur CLI prints "ERROR ..." but still exits 0 on the resolution
 #   failure above, so a naive `set -e` pipeline reports success on a no-op
 #   deploy. We capture output and fail on any ERROR marker or an unresolved id.
+#   Worse: `service update tag` can print NO error, exit 0, and still not
+#   actually retag the service (observed 2026-07-16 — a v0.6.0 deploy went
+#   green while prod stayed on v0.5.1, from CLI-vs-server version skew). So
+#   grep-for-ERROR is not enough: after each update we READ BACK the live image
+#   tag via the Zeabur GraphQL API and fail unless it truly equals $TAG.
 #
 # Usage:
 #   PROJECT_ID=<proj> ENV_ID=<env> TAG=<vX.Y.Z> [ZEABUR_TOKEN=<token>] deploy.sh <svc> [svc...]
@@ -60,6 +65,52 @@ assert_no_cli_error() {
   fi
 }
 
+# Resolve a Zeabur API token for the GraphQL read-back below. CI passes
+# ZEABUR_TOKEN; local runs authenticate via `zeabur auth login`, which stores
+# the token in the CLI config — reuse it so the read-back needs no extra setup.
+zeabur_token() {
+  if [ -n "${ZEABUR_TOKEN:-}" ]; then
+    printf '%s' "$ZEABUR_TOKEN"
+    return 0
+  fi
+  awk -F'token:' '/token:/{gsub(/[[:space:]]/, "", $2); print $2; exit}' \
+    "${HOME}/.config/zeabur/cli.yaml" 2>/dev/null
+}
+
+# Confirm the update actually took effect. `service update tag` can report
+# success while leaving the tag unchanged, so we poll the env-scoped image
+# reference and fail unless it truly ends in ":$TAG". Retry to absorb the
+# short image-pull propagation delay (tunable via READBACK_ATTEMPTS/_SLEEP).
+verify_tag_applied() {
+  local name="$1" id="$2" token ref attempts sleep_s i
+  token="$(zeabur_token)"
+  if [ -z "$token" ]; then
+    echo "::error::cannot read back the deployed tag: no Zeabur token (set ZEABUR_TOKEN or run 'zeabur auth login')."
+    exit 1
+  fi
+  attempts="${READBACK_ATTEMPTS:-10}"
+  sleep_s="${READBACK_SLEEP:-3}"
+  i=0
+  while [ "$i" -lt "$attempts" ]; do
+    ref=$(curl -fsS https://api.zeabur.com/graphql \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      -d "{\"query\":\"query(\$s:ObjectID!,\$e:ObjectID!){service(_id:\$s){image(environmentID:\$e){reference}}}\",\"variables\":{\"s\":\"${id}\",\"e\":\"${ENV_ID}\"}}" \
+      2>/dev/null | jq -r '.data.service.image.reference // empty')
+    case "$ref" in
+      *:"${TAG}")
+        echo "verified ${name} (${id}) now serves ${ref}"
+        return 0
+        ;;
+    esac
+    i=$((i + 1))
+    [ "$i" -lt "$attempts" ] && sleep "$sleep_s"
+  done
+  echo "::error::${name} (${id}) live image is '${ref:-<none>}', expected tag '${TAG}'."
+  echo "::error::the deploy reported success but did NOT take effect (silent no-op)."
+  exit 1
+}
+
 echo "Listing services in environment ${ENV_ID} ..."
 services_json=$(zeabur service list --project-id "$PROJECT_ID" --env-id "$ENV_ID" --json --interactive=false 2>&1) || {
   echo "::error::failed to list services for env ${ENV_ID}:"
@@ -87,6 +138,7 @@ for name in "${services[@]}"; do
   }
   echo "$out"
   assert_no_cli_error "update tag ${name}" "$out"
+  verify_tag_applied "$name" "$id"
 done
 
-echo "Lockstep deploy of [${services[*]}] to ${TAG} complete."
+echo "Lockstep deploy of [${services[*]}] to ${TAG} verified live at ${TAG}."
