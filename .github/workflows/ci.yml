@@ -116,3 +116,20 @@ jobs:
 
       - name: Test shell installers
         run: bash scripts/install.test.sh
+
+  deploy-script:
+    # Stub-driven shell tests for deploy/zeabur/deploy.sh (the Zeabur release
+    # deploy script). Kept off the heavy backend job so deploy regressions
+    # surface independently, and run on macOS too because deploy.sh is also run
+    # locally by maintainers, where awk / mktemp / jq differ between BSD and GNU.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Test Zeabur deploy script
+        run: bash deploy/zeabur/deploy.test.sh
