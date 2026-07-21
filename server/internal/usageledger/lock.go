@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/unix"
 )
 
 var ErrRootLocked = errors.New("usage source root is already owned by another collector")
@@ -18,6 +16,9 @@ type RootLock struct {
 // AcquireRootLock prevents two daemon processes from advancing cursors for
 // the same machine registry at once. SQLite protects the database, while
 // this process lock protects filesystem scanning and source ownership.
+// The lock syscall and the permission doctrine are platform-split
+// (lock_unix.go / lock_windows.go): goreleaser cross-compiles windows CLI
+// binaries, so nothing in this package may import x/sys/unix unconditionally.
 func AcquireRootLock(registryDir string) (*RootLock, error) {
 	if err := ensurePrivateDir(registryDir); err != nil {
 		return nil, err
@@ -30,8 +31,8 @@ func AcquireRootLock(registryDir string) (*RootLock, error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("collector lock is not a regular file: %s", path)
 		}
-		if info.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("%w: %s mode=%04o", ErrInsecurePermissions, path, info.Mode().Perm())
+		if err := checkLockFilePerm(info); err != nil {
+			return nil, fmt.Errorf("%w: %s mode=%04o", err, path, info.Mode().Perm())
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("inspect collector lock: %w", err)
@@ -41,9 +42,9 @@ func AcquireRootLock(registryDir string) (*RootLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open collector lock: %w", err)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := flockExclusive(file); err != nil {
 		_ = file.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		if errors.Is(err, ErrRootLocked) {
 			return nil, ErrRootLocked
 		}
 		return nil, fmt.Errorf("lock usage collector: %w", err)
@@ -55,7 +56,7 @@ func (lock *RootLock) Close() error {
 	if lock == nil || lock.file == nil {
 		return nil
 	}
-	unlockErr := unix.Flock(int(lock.file.Fd()), unix.LOCK_UN)
+	unlockErr := flockRelease(lock.file)
 	closeErr := lock.file.Close()
 	lock.file = nil
 	if unlockErr != nil {
