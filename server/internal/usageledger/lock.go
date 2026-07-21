@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"golang.org/x/sys/unix"
 )
 
 var ErrRootLocked = errors.New("usage source root is already owned by another collector")
@@ -18,6 +16,10 @@ type RootLock struct {
 // AcquireRootLock prevents two daemon processes from advancing cursors for
 // the same machine registry at once. SQLite protects the database, while
 // this process lock protects filesystem scanning and source ownership.
+//
+// The actual advisory-lock syscalls are platform-specific (flock on unix,
+// LockFileEx on windows) and live in lock_unix.go / lock_windows.go so the
+// CLI cross-compiles for every GoReleaser target.
 func AcquireRootLock(registryDir string) (*RootLock, error) {
 	if err := ensurePrivateDir(registryDir); err != nil {
 		return nil, err
@@ -41,12 +43,9 @@ func AcquireRootLock(registryDir string) (*RootLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open collector lock: %w", err)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := acquireFileLock(file); err != nil {
 		_ = file.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
-			return nil, ErrRootLocked
-		}
-		return nil, fmt.Errorf("lock usage collector: %w", err)
+		return nil, err
 	}
 	return &RootLock{file: file}, nil
 }
@@ -55,7 +54,7 @@ func (lock *RootLock) Close() error {
 	if lock == nil || lock.file == nil {
 		return nil
 	}
-	unlockErr := unix.Flock(int(lock.file.Fd()), unix.LOCK_UN)
+	unlockErr := releaseFileLock(lock.file)
 	closeErr := lock.file.Close()
 	lock.file = nil
 	if unlockErr != nil {
