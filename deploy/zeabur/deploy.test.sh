@@ -10,6 +10,9 @@
 #   - unresolved name: if the requested service name is not in the env's list
 #     (the real maiden-deploy bug — wrong project/env/name → empty list), the
 #     deploy must fail rather than silently skip.
+#   - silent no-op: `update tag` can exit 0 with NO "ERROR" yet leave the tag
+#     unchanged; deploy.sh reads the live image tag back and must fail on a
+#     mismatch (the 2026-07-16 v0.6.0 phantom deploy). Stubs `curl` for that.
 #
 # Note: prebuilt-IMAGE services ship on `update tag` alone; deploy.sh does NOT
 # call `service redeploy` (it errors with CANNOT_REDEPLOY_INPLACE on image
@@ -56,6 +59,17 @@ exit 0
 STUB
 chmod +x "$BIN/zeabur"
 
+# Fake `curl` for the GraphQL read-back in verify_tag_applied. Returns an image
+# reference whose tag defaults to the tag being deployed (so the happy path
+# verifies), or $FAKE_READBACK_TAG when a test simulates a silent no-op (update
+# succeeded but the live tag never advanced). Ignores all args.
+cat > "$BIN/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '{"data":{"service":{"image":{"reference":"ghcr.io/feibo-ai/svc:%s"}}}}' "${FAKE_READBACK_TAG:-$TAG}"
+exit 0
+STUB
+chmod +x "$BIN/curl"
+
 passes=0; fails=0
 ok()  { echo "  PASS: $1"; passes=$((passes+1)); }
 bad() { echo "  FAIL: $1"; fails=$((fails+1)); }
@@ -63,6 +77,7 @@ bad() { echo "  FAIL: $1"; fails=$((fails+1)); }
 run() { # $1=mode ; runs deploy.sh, writes exit code to $RC, output to $OUT, update log to $LOG
   LOG="$TMPROOT/update_$1.log"; OUT="$TMPROOT/out_$1.log"; : > "$LOG"
   FAKE_MODE="$1" FAKE_UPDATE_LOG="$LOG" PROJECT_ID="proj_test" ENV_ID="env_test" TAG="v9.9.9" \
+    ZEABUR_TOKEN="test-token" READBACK_ATTEMPTS=2 READBACK_SLEEP=0 \
     PATH="$BIN:$PATH" bash "$DEPLOY" backend frontend >"$OUT" 2>&1
   RC=$?
 }
@@ -99,6 +114,16 @@ if [ "$RC" -ne 0 ]; then
   ok "deploy.sh failed loudly on a list-time error"
 else
   bad "deploy.sh ignored an ERROR from 'service list' (rc=0)"
+fi
+
+echo "Test 5 (silent no-op): update exits 0 with no ERROR but the live tag never changed -> deploy must FAIL"
+export FAKE_READBACK_TAG="v0.0.0-stale"
+run ok
+unset FAKE_READBACK_TAG
+if [ "$RC" -ne 0 ] && grep -qi "did NOT take effect" "$OUT"; then
+  ok "deploy.sh caught the silent no-op via read-back and failed loudly"
+else
+  bad "rc=$RC; expected a read-back mismatch failure. output:\n$(cat "$OUT")"
 fi
 
 echo
