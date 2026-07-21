@@ -826,6 +826,72 @@ func TestCodexCollector_BackfillUpgradeFromSeededState(t *testing.T) {
 	}
 }
 
+// TestCodexCollector_BackfillAllFullHistory locks the two behaviors of the
+// full-history mode: with backfillAll set the cutoff stays the zero time, so
+// no snapshot is pre-window — the session baselines at the zero snapshot and
+// arbitrarily deep history (>365 days old) is emitted whole; and
+// backfillDays<=0 still disables backfill entirely, winning over the full flag
+// (forward-only seed emits nothing).
+func TestCodexCollector_BackfillAllFullHistory(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	// backfillCodex has no backfillAll knob; build the collector directly.
+	c := &codexCollector{logger: discardLogger(), root: root, backfillDays: 7, backfillAll: true, now: fixedNow("2026-06-20T00:00:00Z")}
+
+	sid := "full-history-uuid"
+	meta := "2025-05-01T00:00:00Z"
+	writeCodexRollout(t, root, "sessions", "rollout-full-"+sid+".jsonl",
+		codexSessionMeta(sid, meta),
+		codexTurnContext("gpt-5.5", meta, ""),
+		// >365 days and >90 days before now — far outside any windowed pass.
+		codexTokenCount("2025-05-01T00:00:00Z", 1000, 100, 800, 0),
+		codexTokenCount("2026-03-01T00:00:00Z", 3000, 300, 2400, 0),
+	)
+
+	entries, state, err := c.Scan(ctx, nil)
+	if err != nil {
+		t.Fatalf("full backfill scan: %v", err)
+	}
+	// Zero baseline → one delta per snapshot: (1000,100,800) then (2000,200,1600).
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 full-history deltas, got %d: %+v", len(entries), entries)
+	}
+	if entries[0].EventAt != "2025-05-01T00:00:00Z" || entries[1].EventAt != "2026-03-01T00:00:00Z" {
+		t.Errorf("delta timestamps wrong: %q, %q", entries[0].EventAt, entries[1].EventAt)
+	}
+	if entries[0].InputTokens != 1000 || entries[0].OutputTokens != 100 || entries[0].CacheReadTokens != 800 {
+		t.Errorf("first delta wrong: %+v, want 1000/100/800", entries[0])
+	}
+	if entries[1].InputTokens != 2000 || entries[1].OutputTokens != 200 || entries[1].CacheReadTokens != 1600 {
+		t.Errorf("second delta wrong: %+v, want 2000/200/1600", entries[1])
+	}
+	// Σ deltas == final cumulative from the zero baseline.
+	gotIn, gotOut, gotCr := sumDeltas(entries)
+	if gotIn != 3000 || gotOut != 300 || gotCr != 2400 {
+		t.Fatalf("Σ deltas = (in=%d out=%d cr=%d), want final (3000/300/2400)", gotIn, gotOut, gotCr)
+	}
+
+	// Re-scan with the stamped state → idempotent, nothing re-emitted.
+	entries, _, err = c.Scan(ctx, state)
+	if err != nil {
+		t.Fatalf("re-scan: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("idempotent re-scan must emit nothing, got %d", len(entries))
+	}
+
+	// backfillDays<=0 disables backfill globally and wins over the full flag:
+	// a fresh state seeds forward-only and emits nothing.
+	disabled := &codexCollector{logger: discardLogger(), root: root, backfillDays: 0, backfillAll: true}
+	entries, _, err = disabled.Scan(ctx, nil)
+	if err != nil {
+		t.Fatalf("disabled scan: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("backfillDays<=0 must keep the forward-only seed (emit nothing), got %d", len(entries))
+	}
+}
+
 func pad(n int) string {
 	if n < 10 {
 		return "0" + strconv.Itoa(n)

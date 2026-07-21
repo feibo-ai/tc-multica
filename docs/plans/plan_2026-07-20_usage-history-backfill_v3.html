@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>usage-history-backfill</title>
+<style>:root{--ink:#1C1C1C;--mid:#4A4D4A;--soft:#7E827E;--frame:#2B2B2B;--line:#C9CCC9;--page:#F3F3F1;--red:#A8332A;--redtint:#F8EDEB;--gold:#8A6420;--goldtint:#FBF7EA;--green:#2F5D50}
+body.t-plan{--type:#7A2018;--tint:#F7EDEB}
+body.t-research{--type:#2B4A78;--tint:#EDF1F7}
+body.t-case{--type:#2F5D50;--tint:#EEF4F1}
+body.t-handoff{--type:#8A6420;--tint:#F6F0E3}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Songti SC","Noto Serif CJK SC",serif;background:var(--page);color:var(--ink);line-height:1.85;font-size:14px;max-width:780px;margin:0 auto;padding:22px 24px 40px}
+.sheet{background:#fff;border:2px solid var(--frame);padding:0 0 26px}
+.ctrl{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding:7px 22px;font-family:"PingFang SC",sans-serif;font-size:10.5px;letter-spacing:2.5px;color:var(--soft)}
+.ctrl b{color:var(--type);font-weight:700}
+.appr{display:grid;grid-template-columns:106px 1.25fr 1.1fr 1fr 1fr;border-bottom:2px solid var(--frame)}
+.ac{border-right:1px solid var(--frame);padding:7px 14px 6px}
+.ac.last{border-right:0}
+.ac .al{font-family:"PingFang SC",sans-serif;font-size:9.5px;letter-spacing:2px;color:var(--soft);margin-bottom:1px}
+.ac .av{font-family:"PingFang SC",sans-serif;font-weight:600;font-size:13px;overflow-wrap:anywhere}
+.ac .av.t{color:var(--type);font-weight:700}
+.ac .av.ok{color:var(--green);font-weight:700}
+.ac .av.warn{color:var(--red);font-weight:700}
+.ac2{border-top:1px solid var(--line)}
+.sealcell{grid-column:1;grid-row:1/span 2;border-right:1px solid var(--frame);display:grid;place-items:center;padding:8px}
+.sq{width:62px;height:62px;border:2.5px solid var(--type);box-shadow:inset 0 0 0 1.5px #fff,inset 0 0 0 3px var(--type);display:grid;place-items:center;color:var(--type);font-family:"STZhongsong","Songti SC",serif;font-size:19px;font-weight:900;letter-spacing:2px;line-height:1.5;text-align:center}
+.titlebar{padding:18px 26px 0}
+h1{font-family:"PingFang SC",sans-serif;font-size:22px;font-weight:800;letter-spacing:.5px;line-height:1.5;overflow-wrap:anywhere}
+.sub{font-size:13.5px;color:var(--mid);margin-top:4px}
+.tally{display:grid;grid-template-columns:1fr 1fr 1fr 1.7fr;border:1.5px solid var(--frame);margin:14px 26px 0}
+.tally.c3{grid-template-columns:1fr 1fr 1.7fr}
+.tc{padding:9px 14px 8px;border-right:1px solid var(--frame)}
+.tc:last-child{border-right:0}
+.tc .n{font-family:"PingFang SC",sans-serif;font-size:23px;font-weight:800;line-height:1.3;color:var(--ink)}
+.tc .n.sm{font-size:15px;line-height:1.95}
+.tc .n small{font-size:13px;color:var(--soft);font-weight:500}
+.tc .l{font-family:"PingFang SC",sans-serif;font-size:9.5px;letter-spacing:2.5px;color:var(--soft);margin-top:1px}
+.tc.warn .n{color:var(--red)}
+.tc.v{background:var(--type)}
+.tc.v .n{color:#fff;font-size:15px;line-height:1.85;font-weight:700}
+.tc.v .l{color:rgba(255,255,255,.75)}
+.keypoints{margin:12px 26px 0;border:1.5px solid var(--type);background:var(--tint);padding:11px 17px 10px}
+.keypoints .kt{font-family:"PingFang SC",sans-serif;font-weight:800;font-size:12.5px;letter-spacing:3px;color:var(--type);margin-bottom:5px}
+.keypoints ol{list-style:none}
+.keypoints li{padding:3px 0 3px 28px;position:relative;font-size:13px}
+.keypoints li .kn{position:absolute;left:0;top:5px;width:18px;height:18px;background:var(--type);color:#fff;font-family:"PingFang SC",sans-serif;font-size:10.5px;font-weight:700;display:grid;place-items:center}
+.keypoints li b{font-family:"PingFang SC",sans-serif;font-weight:700}
+.question{margin:14px 26px 0;border:1.5px solid var(--frame);background:#fff;padding:12px 17px}
+.question .qt{font-family:"PingFang SC",sans-serif;font-weight:800;font-size:12.5px;letter-spacing:3px;color:var(--type);margin-bottom:5px}
+.question p{font-family:"PingFang SC",sans-serif;font-weight:600;font-size:14.5px;line-height:1.8;text-align:justify}
+.meta{padding:9px 26px 0;font-size:12px;color:var(--soft);letter-spacing:1px}
+.body{padding:0 26px}
+h2{font-family:"PingFang SC",sans-serif;font-size:15px;font-weight:800;letter-spacing:1px;margin:26px 0 10px;padding:7px 12px;background:#F1F1EF;border-left:5px solid var(--type)}
+h2 .num{font-family:"SF Mono",Menlo,monospace;color:var(--type);margin-right:10px;font-size:13px}
+h2.danger{border-left-color:var(--red)}
+h2.danger .num{color:var(--red)}
+p{margin-bottom:.8em;text-align:justify}
+p:last-child{margin-bottom:0}
+b,strong{font-family:"PingFang SC",sans-serif;font-weight:600}
+.clause{display:grid;grid-template-columns:96px 1fr;gap:10px;padding:6px 0;font-size:13.5px}
+.clause.n{grid-template-columns:44px 1fr}
+.clause dt{font-family:"PingFang SC",sans-serif;font-size:11.5px;font-weight:700;color:var(--soft);padding-top:2px;letter-spacing:1px}
+.clause.n dt{font-family:"SF Mono",Menlo,monospace;color:var(--type);letter-spacing:0}
+.clause dd{text-align:justify;overflow-wrap:anywhere}
+.note{font-size:12px;color:var(--soft)}
+table.formal{width:100%;border-collapse:collapse;margin:8px 0 6px;font-size:13px}
+table.formal th{font-family:"PingFang SC",sans-serif;font-weight:700;font-size:11.5px;letter-spacing:1.5px;border:1px solid var(--frame);background:#F1F1EF;padding:6px 10px;text-align:center}
+table.formal th.danger{background:var(--redtint);color:var(--red)}
+table.formal td{border:1px solid var(--line);border-left:1px solid var(--frame);border-right:1px solid var(--frame);padding:7px 10px 6px;vertical-align:top;line-height:1.78;overflow-wrap:anywhere}
+table.formal tr:last-child td{border-bottom:1px solid var(--frame)}
+table.formal td.c{text-align:center;white-space:nowrap;font-family:"SF Mono",Menlo,monospace;font-size:12px}
+.mk{font-family:"PingFang SC",sans-serif;font-weight:700;white-space:nowrap}
+.mk.ok{color:var(--green)}
+.mk.bad{color:var(--red)}
+.mk.wait{color:var(--soft)}
+.vd{font-family:"PingFang SC",sans-serif;font-weight:700;white-space:nowrap}
+.vd.ok{color:var(--green)}
+.vd.bad{color:var(--red)}
+.vd.mid{color:var(--gold)}
+.vd i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.vd.ok i{background:var(--green)}
+.vd.bad i{background:var(--red)}
+.vd.mid i{background:var(--gold)}
+.judge{border:1.5px solid var(--frame);margin-bottom:13px}
+.judge-h{display:flex;gap:12px;align-items:baseline;padding:9px 16px;border-bottom:1px solid var(--frame);background:#F1F1EF}
+.judge-h .ji{font-family:"PingFang SC",sans-serif;font-size:11px;font-weight:800;color:#fff;background:var(--type);padding:2px 10px;letter-spacing:3px;white-space:nowrap}
+.judge-h .jt{font-family:"PingFang SC",sans-serif;font-weight:700;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.judge-b{padding:8px 16px 12px}
+.jrow{display:grid;grid-template-columns:70px 1fr;gap:10px;padding:5px 0;font-size:13px}
+.jrow dt{font-family:"PingFang SC",sans-serif;font-size:11.5px;font-weight:700;color:var(--soft);padding-top:2px;letter-spacing:1.5px}
+.jrow dd{text-align:justify;color:var(--mid);overflow-wrap:anywhere}
+.hind{margin:8px 0 2px;border:1px solid var(--gold);background:var(--goldtint);padding:9px 14px}
+.hind dt{font-family:"PingFang SC",sans-serif;font-size:11px;font-weight:800;letter-spacing:2px;color:var(--gold);margin-bottom:3px}
+.hind dd{font-family:"PingFang SC",sans-serif;font-weight:600;font-size:13px;line-height:1.8}
+.aux{font-size:12.5px;color:var(--mid);padding-top:6px}
+.aux dt{display:inline;font-family:"PingFang SC",sans-serif;font-size:11px;font-weight:700;color:var(--soft);margin-right:8px;letter-spacing:1px}
+.aux dd{display:inline}
+.appetite{margin:8px 0 4px;border:1.5px solid var(--gold);background:var(--goldtint);padding:11px 16px}
+.appetite .at{font-family:"PingFang SC",sans-serif;font-size:11px;font-weight:800;letter-spacing:2px;color:var(--gold);margin-bottom:3px}
+.appetite .av2{font-family:"PingFang SC",sans-serif;font-weight:700;font-size:15px}
+.appetite .av2 small{font-weight:500;font-size:12.5px;color:var(--mid)}
+.dgrid{display:grid;grid-template-columns:46px 1fr;gap:8px;padding:5px 0;font-size:13px}
+.dgrid dt{font-family:"SF Mono",Menlo,monospace;font-size:11px;color:var(--type);font-weight:700;padding-top:2px}
+.dgrid dd{text-align:justify;color:var(--mid)}
+.dgrid dd b{color:var(--ink)}
+.next{border:1.5px solid var(--type);background:var(--tint);padding:13px 17px 11px;margin-top:12px}
+.next .lead{font-family:"PingFang SC",sans-serif;font-weight:700;font-size:14.5px;line-height:1.8;margin-bottom:8px}
+.next p{font-size:13px;color:var(--mid)}
+.gate{margin-top:9px;border:1px solid var(--red);background:var(--redtint);padding:9px 13px;font-size:13px}
+.gate .gl{font-family:"PingFang SC",sans-serif;font-size:11px;font-weight:800;letter-spacing:2px;color:var(--red);margin-right:9px}
+.pend{font-family:"PingFang SC",sans-serif;font-size:10px;font-weight:700;color:var(--red);border:1px solid var(--red);padding:1px 7px;white-space:nowrap}
+code{font-family:"SF Mono",Menlo,monospace;background:#F1F1EF;padding:1px 5px;border-radius:2px;font-size:11.5px;overflow-wrap:anywhere}
+footer{margin-top:12px;text-align:center;font-family:"PingFang SC",sans-serif;font-size:10.5px;color:var(--soft);letter-spacing:2px}</style></head>
+<body class="t-plan">
+<div class="sheet">
+<div class="ctrl"><span>受控文档 · <b>usage-history-backfill</b></span><span>流程依据:SOP v0.4 非妥协 #1</span></div>
+<div class="appr"><div class="sealcell"><div class="sq">计<br>划</div></div><div class="ac"><div class="al">文档类别</div><div class="av t">实施计划</div></div><div class="ac"><div class="al">编号</div><div class="av">usage-history-backfill</div></div><div class="ac"><div class="al">层级</div><div class="av">项目层</div></div><div class="ac last"><div class="al">阶段</div><div class="av">送审待批</div></div><div class="ac ac2"><div class="al">拟制</div><div class="av">曾振华</div></div><div class="ac ac2"><div class="al">评审</div><div class="av">第二 Claude session(staff engineer)· VERDICT: approved(2026-07-20)· 复审逐环核实 v1 机制链闭合(采集器全量解析 → 上报端点无 age 拒收 → 写 ambient_usage → rollup 按 event_at 分桶 → dashboard 读 v1)· v1 数据表无按龄 prune(回填深度无上限)· ambient↔task 双计风险证伪(agent_task_queue 不被 GC)· 5 项 non-blocking:已并入本版(TEA-111 数值订正 4-5%、appetite 措辞、2.1 口径、R2 结案),另两项转设计评审(rollup 历史桶 fan-out 负载、codex 全量哨兵单测)。</div></div><div class="ac ac2"><div class="al">批准</div><div class="av">待负责人拍板</div></div><div class="ac ac2 last"><div class="al">日期</div><div class="av">2026-07-20</div></div></div>
+<div class="titlebar"><h1>usage-history-backfill</h1></div>
+<div class="tally"><div class="tc"><div class="n">5<small> 条</small></div><div class="l">完成标准</div></div><div class="tc"><div class="n">4<small> 项</small></div><div class="l">已拍决策</div></div><div class="tc"><div class="n">5<small> 项</small></div><div class="l">风险</div></div><div class="tc v"><div class="n sm">人力 1 天(编排 + 审 diff + 状态流转);执行由 code agent 承担;目标完整(全部历史 · 全员)。评审结论:v1/dashboard 目标下 appetite 合理、紧但可行,可行性待设计评审校准——风险集中在 codex 全量哨兵语义 + 首传节流 + rollup 历史桶突发三处。</div><div class="l">投入预算 · 超时升版重审</div></div></div><div class="keypoints"><div class="kt">拍板要点</div><ol><li><span class="kn">1</span>目标=dashboard 历史完整(读 v1),非 canonical v2——评审 B1 澄清后 DRI 拍板。</li><li><span class="kn">2</span>路线=v1 ambient 源侧扩窗(扩 TEA-618 窗口 7→全量),不碰 v2 / 90 天墙 / selection cutover。</li><li><span class="kn">3</span>范围=全部历史 · 全员;v1 数据表无 retention,回填深度无上限(复审已结案);appetite 保 1 天。</li><li><span class="kn">4</span>owner=按当前 runtime owner;v1 已知 session 过计(代码实测 ~4-5%,归 TEA-111)不在本任务修,仅注明近似。</li></ol></div>
+<div class="body">
+<h2><span class="num">1</span>目标</h2>
+<p>把各成员本地机器上全部历史 Claude/Codex transcript 的 token 用量,经 v1 ambient 采集器源侧扩窗回填(把 TEA-618 的有界回填窗口从默认 7 天扩展为全部历史)写入 v1 用量表,使 dashboard by-person 的历史用量从『仅近期』变为覆盖全部可追溯历史;回填幂等无双计,并与后续 daemon 自动增量无缝衔接。明确不碰 v2 canonical / 90 天 correction window / selection cutover。</p>
+<h2><span class="num">2</span>完成标准(送审 · 待验)</h2>
+<table class="formal"><tr><th style="width:44px">序号</th><th>完成标准</th><th style="width:92px">核验</th></tr><tr><td class="c">2.1</td><td>全员本地全部历史 transcript(Claude &lt;root&gt;/projects + Codex sessions/archived_sessions)被 v1 ambient 采集器扫描并上报;抽样成员的 dashboard by-person 历史用量从『仅近期』变为覆盖其全部可追溯历史。口径:dashboard by-person = task 部分(历来已录、无 retention)+ ambient 部分(本次回填对象),两者靠 rollup 的 task 排他 anti-join 防双计,故『前/后』对比只验 ambient 增量。</td><td class="c"><span class="mk wait">☐ 待验</span></td></tr><tr><td class="c">2.2</td><td>幂等:同一成员连跑两次回填,第二次不新增双计——v1 ambient 去重键 ON CONFLICT DO NOTHING 保证(ambient_usage.sql:26),抽样成员两次按 owner 总量偏差为 0。</td><td class="c"><span class="mk wait">☐ 待验</span></td></tr><tr><td class="c">2.3</td><td>衔接:回填完成后 daemon 正常增量,回填窗口与增量窗口边界小时无重复计入、无断档。</td><td class="c"><span class="mk wait">☐ 待验</span></td></tr><tr><td class="c">2.4</td><td>首传体量可控:全量首次上传有分批/限流,不因『961 文件巨量首传』类问题打爆服务端或本地(正视 case 2026-06-04 顾虑)。</td><td class="c"><span class="mk wait">☐ 待验</span></td></tr><tr><td class="c">2.5</td><td>make check 全绿(typecheck + Go test + 相关 e2e)。</td><td class="c"><span class="mk wait">☐ 待验</span></td></tr></table>
+<h2><span class="num">3</span>分工</h2>
+<table class="formal"><tr><th style="width:96px">角色</th><th>承担</th></tr><tr><td class="c">负责人</td><td>曾振华</td></tr><tr><td class="c">执行</td><td>code agent(经 tc-build 派 build 子 agent 实现;编排 session 审 diff + 跑状态转换 + commit,裁量权归编排 session)</td></tr><tr><td class="c">协作</td><td>全体成员(回填窗口内各自本地 daemon 在线,配合扫描本机全部历史 transcript——数据源在各成员机器上)</td></tr><tr><td class="c">评审</td><td>第二 Claude session(staff engineer)· VERDICT: approved(2026-07-20)· 复审逐环核实 v1 机制链闭合(采集器全量解析 → 上报端点无 age 拒收 → 写 ambient_usage → rollup 按 event_at 分桶 → dashboard 读 v1)· v1 数据表无按龄 prune(回填深度无上限)· ambient↔task 双计风险证伪(agent_task_queue 不被 GC)· 5 项 non-blocking:已并入本版(TEA-111 数值订正 4-5%、appetite 措辞、2.1 口径、R2 结案),另两项转设计评审(rollup 历史桶 fan-out 负载、codex 全量哨兵单测)。</td></tr></table>
+<h2><span class="num">4</span>投入预算</h2>
+<div class="appetite"><div class="at">预算上限</div><div class="av2">人力 1 天(编排 + 审 diff + 状态流转);执行由 code agent 承担;目标完整(全部历史 · 全员)。评审结论:v1/dashboard 目标下 appetite 合理、紧但可行,可行性待设计评审校准——风险集中在 codex 全量哨兵语义 + 首传节流 + rollup 历史桶突发三处。<small>　超时即触发升版强制重审,不带病延期。</small></div></div>
+<h2><span class="num">5</span>方案要点</h2>
+<p>路线——v1 ambient 源侧扩窗(DRI 曾振华拍板,评审 B1 澄清后收敛)。目标是 dashboard by-person 历史完整,而该端点恰读 v1(task_usage_hourly + ambient_usage_hourly,handler/dashboard.go:200);上报端点 ReportRuntimeUsage(daemon.go:2038)对历史事件无 age/窗口拒收,rollup 按 event_at 分桶(migration 115:118)、created_at 水位发现——回填行(created_at=now、event_at=历史)会落进历史小时桶。机制链经复审端到端闭合。明确不碰 v2 canonical / 90 天 correction window / selection cutover(那是另一条独立大工程,归后续)。</p><p>改动点——daemon ambient 采集器:config.go 的 DefaultAmbientBackfillDays(现=7,config.go:69)、ambient_claude.go、ambient_codex.go、ambient_usage.go。把 backfill 窗口从 7 天扩到『全部历史』;注意当前 &lt;=0 语义是退回 forward-only seed,须新增显式『全量』哨兵标志与之区分(避免误触发 seed),并补 seed vs 全量两种语义的单测。沿用 ambientBackfillVersion 版本戳(bump 即全员一次性重跑)+ 原子 temp/rename state。</p><p>幂等——v1 ambient 重扫本身跨扫幂等:ambient_usage 写入 ON CONFLICT DO NOTHING(ambient_usage.sql:26),全量重扫不双计;ambient↔task 双计经复审证伪(rollup 用 session_id anti-join agent_task_queue 做排他,而 queue 行不被 GC,排他锚点持久)。双计风险仅存在于 v2 key 漂移,本路线不涉及。</p><p>首传与 rollup 负载——全量首次上传体量大(case 2026-06-04『961 文件巨量首传』顾虑),须分批/限流上传;且大量行集中在 created_at≈now,会使单个 created_at 日窗的 rollup tick 需重算横跨全历史的众多小时桶(migration 115:256 每 tick 封顶 1 天窗、逐 tick 追平,有 advisory lock + REPLACE 幂等 + 失败不推水位,安全自愈)。设计阶段须一并验证 rollup tick 能吞下历史桶 fan-out,必要时上传节流兼顾拉开 created_at。</p><p>owner 归属——v1 ambient 读时 join agent_runtime 取当前 owner(评审 N3:无历史 owner 快照,受 schema 所限的正确取舍)。dashboard 口径注明历史用量按当前 runtime→owner 映射归属。</p><p>已知口径——v1 ambient 有 session_id 结构性过计(resume/fork 逐行复制,代码实测 ~4-5%,migration 114:63),全量扩窗会把该已知过计覆盖到全部历史;这是既有 v1 口径特性,本任务不修(归 TEA-111),但须在 dashboard 注明『精确/近似』。注:TEA-111 issue 标题写『~15%』与代码实测 4-5% 不符,以代码证据为准、待与 TEA-111 对齐(无证据不造假数据)。</p><p>衔接与规范——回填与增量边界不重不漏;v1 数据表 retention 经复审核实为无按龄 prune(唯一 prune 是脏队列 7 天,不删数据表),故回填深度无上限;遵守仓库 CLAUDE.md:migration 规范、Go handler UUID 解析、不为内部非边界代码加兼容层。</p>
+<div class="dgrid"><dt>D1</dt><dd>目标=dashboard 历史完整(读 v1),非 canonical v2——评审 B1 澄清后 DRI 拍板。</dd></div>
+<div class="dgrid"><dt>D2</dt><dd>路线=v1 ambient 源侧扩窗(扩 TEA-618 窗口 7→全量),不碰 v2 / 90 天墙 / selection cutover。</dd></div>
+<div class="dgrid"><dt>D3</dt><dd>范围=全部历史 · 全员;v1 数据表无 retention,回填深度无上限(复审已结案);appetite 保 1 天。</dd></div>
+<div class="dgrid"><dt>D4</dt><dd>owner=按当前 runtime owner;v1 已知 session 过计(代码实测 ~4-5%,归 TEA-111)不在本任务修,仅注明近似。</dd></div>
+<div class="dgrid"><dt>R1</dt><dd>首传体量:全量首次上传巨量(961 文件类)。缓解:分批/限流,复用现有 ambient 批处理;设计阶段定批大小与节流。</dd></div>
+<div class="dgrid"><dt>R2</dt><dd>rollup 历史桶突发:首传行集中 created_at≈now,rollup 需重算全历史众多小时桶(研究 pitfall 11 同类)。缓解:设计阶段验证 rollup tick fan-out 吞吐,必要时节流兼顾拉开 created_at。</dd></div>
+<div class="dgrid"><dt>R3</dt><dd>全员滚动:版本戳 bump 触发全员一次性重跑,需各成员 daemon 在线。缓解:coverage 报告 + 未覆盖成员单独重跑。</dd></div>
+<div class="dgrid"><dt>R4</dt><dd>backfill 窗口新语义:当前 &lt;=0=seed,须显式『全量』哨兵与之区分,避免误触发 forward-only。缓解:显式全量标志 + seed/全量两种语义单测(评审 non-blocking #3）。</dd></div>
+<div class="dgrid"><dt>R5</dt><dd>已知过计沿袭:v1 session 过计(代码实测 ~4-5%,TEA-111)会如实覆盖全历史。缓解:dashboard 注明近似,过计修复归 TEA-111,不在本任务扩范围;dashboard 文案用 4-5% 实测值、不用未证实的 15%。</dd></div>
+</div>
+</div>
+<footer>AI MIQ 团队 · 受控文档 · 计划 · multica issue 内联渲染</footer>
+</body></html>

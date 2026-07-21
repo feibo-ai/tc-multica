@@ -63,10 +63,20 @@ const (
 	DefaultAmbientUsageInterval    = 1 * time.Minute // how often the ambient (local-CLI) usage collector scans transcripts
 	// DefaultAmbientBackfillDays bounds the one-time historical backfill window
 	// the ambient collectors run on their first scan under this collector version
-	// (full daemon, or an upgrade of an already-seeded one). Usage events older
-	// than now()-this are never emitted; <=0 disables backfill entirely and
-	// restores the legacy forward-only seed (emit nothing on first scan).
+	// (full daemon, or an upgrade of an already-seeded one). The window only
+	// applies when AmbientBackfillAll is false; <=0 still disables backfill
+	// entirely (restores the legacy forward-only seed: emit nothing on first
+	// scan) and takes precedence over the full-history flag.
 	DefaultAmbientBackfillDays = 7
+	// DefaultAmbientBackfillAll makes the one-time backfill cover the FULL
+	// history by default: the collectors keep the cutoff at the zero time, which
+	// disables the window filter entirely. We deliberately do NOT express "all"
+	// as a huge DefaultAmbientBackfillDays: the cutoff math multiplies days into
+	// a time.Duration (int64 nanoseconds), which overflows negative past ~292
+	// years — a negative duration would place the cutoff in the FUTURE and
+	// silently drop the entire history. An independent boolean + zero-value
+	// cutoff has no such failure mode.
+	DefaultAmbientBackfillAll = true
 )
 
 // DefaultGCArtifactPatterns lists basename matches that the GC loop treats as
@@ -115,7 +125,8 @@ type Config struct {
 	SkillSyncCheckInterval         time.Duration         // how often the skill-sync loop polls team-context for a newer skill bundle (default: 6h)
 	AmbientUsageEnabled            bool                  // periodically collect token usage from local CLI transcripts (ad-hoc sessions never dispatched as tasks) and report it per-runtime (default: true)
 	AmbientUsageInterval           time.Duration         // how often the ambient-usage collector scans transcripts (default: 1m)
-	AmbientBackfillDays            int                   // one-time historical backfill window in days for the ambient collectors' first scan (default: 7, <=0 disables backfill → legacy forward-only seed)
+	AmbientBackfillDays            int                   // one-time historical backfill window in days for the ambient collectors' first scan; only bounds the range when AmbientBackfillAll is off (default: 7, <=0 disables backfill → legacy forward-only seed)
+	AmbientBackfillAll             bool                  // widen the one-time backfill to the full history (zero-value cutoff, no window filter; default: true); AmbientBackfillDays<=0 still disables backfill entirely
 	PollInterval                   time.Duration
 	HeartbeatInterval              time.Duration
 	AgentTimeout                   time.Duration
@@ -477,6 +488,10 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	ambientBackfillAll := DefaultAmbientBackfillAll
+	if v := os.Getenv("MULTICA_AMBIENT_BACKFILL_ALL"); v == "false" || v == "0" {
+		ambientBackfillAll = false
+	}
 
 	// Auto-update config: default -> env override -> CLI override.
 	//
@@ -546,6 +561,7 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		AmbientUsageEnabled:            ambientUsageEnabled,
 		AmbientUsageInterval:           ambientUsageInterval,
 		AmbientBackfillDays:            ambientBackfillDays,
+		AmbientBackfillAll:             ambientBackfillAll,
 		AutoUpdateEnabled:              autoUpdateEnabled,
 		AutoUpdateCheckInterval:        autoUpdateInterval,
 		SkillWriteEnabled:              skillWriteEnabled,

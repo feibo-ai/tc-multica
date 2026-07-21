@@ -328,6 +328,77 @@ func TestClaudeCollector_BackfillUpgradeFromSeededState(t *testing.T) {
 	}
 }
 
+// TestClaudeCollector_BackfillAllFullHistory locks the two behaviors of the
+// full-history mode: with backfillAll set, the one-time pass keeps the cutoff
+// at the zero time, so arbitrarily deep history (>365 days old) is emitted
+// with its original timestamps; and backfillDays<=0 still disables backfill
+// entirely, winning over the full flag (forward-only seed emits nothing).
+func TestClaudeCollector_BackfillAllFullHistory(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+
+	proj := filepath.Join(root, "-Users-x-proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(proj, "sess.jsonl")
+
+	// now = 2026-06-20. old400d is >365 days old, old100d >90 days — both far
+	// outside any windowed backfill, both must be emitted in full mode. The
+	// synthetic warm-up line keeps the parse-filter coverage on this path.
+	content := asstLine("S", "old400d", "r1", "claude-opus-4-7", "2025-05-01T00:00:00Z", 100, 10, 0, 0, "OLD400") + "\n" +
+		asstLine("S", "old100d", "r2", "claude-opus-4-7", "2026-03-01T00:00:00Z", 200, 20, 0, 0, "OLD100") + "\n" +
+		asstLine("S", "recent", "r3", "claude-opus-4-7", "2026-06-19T00:00:00Z", 300, 30, 0, 0, "RECENT") + "\n" +
+		asstLine("S", "warm", "r4", "<synthetic>", "2026-06-19T00:00:00Z", 0, 0, 0, 0, "x") + "\n"
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &claudeCollector{logger: discardLogger(), root: root, backfillDays: 7, backfillAll: true, now: fixedNow("2026-06-20T00:00:00Z")}
+
+	entries, state, err := c.Scan(ctx, nil)
+	if err != nil {
+		t.Fatalf("full backfill scan: %v", err)
+	}
+	got := idSet(entries)
+	want := map[string]bool{"old400d": true, "old100d": true, "recent": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("full backfill emitted %v, want the entire history %v", got, want)
+	}
+	// Original timestamps preserved, even >365 days back.
+	for _, e := range entries {
+		if e.MessageID == "old400d" && e.EventAt != "2025-05-01T00:00:00Z" {
+			t.Errorf("old400d EventAt = %q, want original 2025-05-01T00:00:00Z", e.EventAt)
+		}
+	}
+	var st claudeState
+	if err := json.Unmarshal(state, &st); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	if st.BackfillVersion != ambientBackfillVersion {
+		t.Fatalf("BackfillVersion = %d, want %d", st.BackfillVersion, ambientBackfillVersion)
+	}
+	// Re-scan with the stamped state → idempotent, nothing re-emitted.
+	entries, _, err = c.Scan(ctx, state)
+	if err != nil {
+		t.Fatalf("re-scan: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("idempotent re-scan must emit nothing, got %d", len(entries))
+	}
+
+	// backfillDays<=0 disables backfill globally and wins over the full flag:
+	// a fresh state seeds forward-only and emits nothing.
+	disabled := &claudeCollector{logger: discardLogger(), root: root, backfillDays: 0, backfillAll: true}
+	entries, _, err = disabled.Scan(ctx, nil)
+	if err != nil {
+		t.Fatalf("disabled scan: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("backfillDays<=0 must keep the forward-only seed (emit nothing), got %d", len(entries))
+	}
+}
+
 func appendToFile(t *testing.T, path, s string) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
