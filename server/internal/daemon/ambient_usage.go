@@ -40,15 +40,18 @@ type Collector interface {
 // daemon (empty state) AND an already-seeded daemon upgrading into this version
 // (forward-only watermark present, BackfillVersion 0). Bumping the constant
 // re-runs the backfill fleet-wide without anyone deleting state files.
-const ambientBackfillVersion = 1
+// Version 2 is the full-history backfill generation (zero cutoff via the
+// backfill-all flag): the bump makes every already-seeded daemon run the
+// backfill pass once more.
+const ambientBackfillVersion = 2
 
 // defaultAmbientCollectors is the registry of active collectors. New() assigns
 // it to d.collectorsFn; runAmbientUsage goes through that field so tests can
 // substitute a deterministic fake.
 func (d *Daemon) defaultAmbientCollectors() []Collector {
 	return []Collector{
-		newClaudeCollector(d.logger, d.cfg.AmbientBackfillDays),
-		newCodexCollector(d.logger, d.cfg.AmbientBackfillDays),
+		newClaudeCollector(d.logger, d.cfg.AmbientBackfillDays, d.cfg.AmbientBackfillAll),
+		newCodexCollector(d.logger, d.cfg.AmbientBackfillDays, d.cfg.AmbientBackfillAll),
 	}
 }
 

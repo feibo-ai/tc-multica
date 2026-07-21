@@ -30,17 +30,21 @@ type claudeCollector struct {
 	// backfillDays is the one-time historical window (days). <=0 disables
 	// backfill and restores the legacy forward-only seed.
 	backfillDays int
+	// backfillAll, when set, widens the one-time backfill to the full history:
+	// the cutoff stays the zero time, which tailFile treats as "no filter".
+	// backfillDays<=0 still disables backfill entirely and wins over this flag.
+	backfillAll bool
 	// now returns the reference time used to derive the backfill cutoff;
 	// defaults to time.Now, overridable in tests for a fixed instant.
 	now func() time.Time
 }
 
-func newClaudeCollector(logger *slog.Logger, backfillDays int) *claudeCollector {
+func newClaudeCollector(logger *slog.Logger, backfillDays int, backfillAll bool) *claudeCollector {
 	root := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		root = filepath.Join(home, ".claude", "projects")
 	}
-	return &claudeCollector{logger: logger, root: root, backfillDays: backfillDays, now: time.Now}
+	return &claudeCollector{logger: logger, root: root, backfillDays: backfillDays, backfillAll: backfillAll, now: time.Now}
 }
 
 func (c *claudeCollector) Source() string { return claudeSource }
@@ -99,9 +103,11 @@ func (c *claudeCollector) Scan(ctx context.Context, prevState json.RawMessage) (
 	// daemon (empty state, BackfillVersion 0) and an already-Seeded daemon that
 	// upgraded into this version (BackfillVersion 0) both qualify. Disabled when
 	// backfillDays<=0, which keeps the legacy forward-only behavior intact.
+	// In backfillAll mode the cutoff stays the zero time, so the window filter
+	// is off and the pass covers the full history.
 	needsBackfill := c.backfillDays > 0 && state.BackfillVersion < ambientBackfillVersion
 	var cutoff time.Time
-	if needsBackfill {
+	if needsBackfill && !c.backfillAll {
 		cutoff = c.now().Add(-time.Duration(c.backfillDays) * 24 * time.Hour)
 	}
 

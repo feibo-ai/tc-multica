@@ -43,17 +43,22 @@ type codexCollector struct {
 	// backfill and restores the legacy forward-only seed (seed at current
 	// cumulative, emit nothing on first scan).
 	backfillDays int
+	// backfillAll, when set, widens the one-time backfill to the full history:
+	// the cutoff stays the zero time, so codexBaselineBeforeCutoff returns the
+	// zero snapshot and every session is emitted whole from a zero baseline.
+	// backfillDays<=0 still disables backfill entirely and wins over this flag.
+	backfillAll bool
 	// now returns the reference time used to derive the backfill cutoff;
 	// defaults to time.Now, overridable in tests for a fixed instant.
 	now func() time.Time
 }
 
-func newCodexCollector(logger *slog.Logger, backfillDays int) *codexCollector {
+func newCodexCollector(logger *slog.Logger, backfillDays int, backfillAll bool) *codexCollector {
 	root := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		root = filepath.Join(home, ".codex")
 	}
-	return &codexCollector{logger: logger, root: root, backfillDays: backfillDays, now: time.Now}
+	return &codexCollector{logger: logger, root: root, backfillDays: backfillDays, backfillAll: backfillAll, now: time.Now}
 }
 
 func (c *codexCollector) Source() string { return codexSource }
@@ -166,9 +171,11 @@ func (c *codexCollector) Scan(ctx context.Context, prevState json.RawMessage) ([
 	// daemon (empty state, BackfillVersion 0) and an already-Seeded daemon that
 	// upgraded into this version (BackfillVersion 0) both qualify. Disabled when
 	// backfillDays<=0, which keeps the legacy forward-only seed intact.
+	// In backfillAll mode the cutoff stays the zero time, so the window filter
+	// is off and the pass covers the full history.
 	needsBackfill := c.backfillDays > 0 && state.BackfillVersion < ambientBackfillVersion
 	var cutoff time.Time
-	if needsBackfill {
+	if needsBackfill && !c.backfillAll {
 		cutoff = c.now().Add(-time.Duration(c.backfillDays) * 24 * time.Hour)
 	}
 
@@ -257,7 +264,9 @@ func (c *codexCollector) Scan(ctx context.Context, prevState json.RawMessage) ([
 			// session entirely before the window baselines at its final
 			// cumulative (emit nothing). This makes the first cross-boundary
 			// delta = (first in-window cumulative − last pre-window cumulative)
-			// and Σ(deltas) == final − pre-window baseline.
+			// and Σ(deltas) == final − pre-window baseline. With a zero cutoff
+			// (backfillAll) no snapshot is strictly before it, so the baseline
+			// is the zero snapshot and every session is emitted whole.
 			base := codexBaselineBeforeCutoff(seq, cutoff)
 			prev = codexSessionWatermark{Input: base.input, Output: base.output, CacheRead: base.cache}
 		case firstRun:
